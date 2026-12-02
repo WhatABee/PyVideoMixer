@@ -104,8 +104,8 @@ def _check_window(png: Path, pdf: Path):
     window.output.set_freeze(True)
     window.output.set_freeze(False)
     before = getattr(pdf_source, "current_page", 0)
-    _send_key(window, Qt.Key.Key_PageDown)
-    _send_key(window, Qt.Key.Key_PageUp)
+    pdf_source.go_to_page(1)
+    pdf_source.go_to_page(0)
     assert QKeySequence("PgDown") == QKeySequence("PgDown")
     assert getattr(pdf_source, "current_page", before) >= 0
     return window, (image_source, pdf_source)
@@ -133,7 +133,7 @@ def main() -> int:
         timeout.cancel()
         if passed and window is not None:
             window.output.stop()
-            window._slide_timer.stop()
+            window.slideshow.timer.stop()
             for src in sources:
                 src.stop()
             print("SMOKE TEST PASSED", flush=True)

@@ -9,7 +9,6 @@ OutputManager живёт в GUI-потоке и по умолчанию цели
 
 from __future__ import annotations
 
-import gc
 from typing import Optional
 
 from PySide6.QtCore import QElapsedTimer, QObject, QSize, Qt, QTimer, Signal
@@ -92,6 +91,8 @@ class OutputManager(QObject):
         self._last_program: Optional[QImage] = None
         self._last_content: Optional[QImage] = None
         self._last_output: Optional[QImage] = None
+        self._last_emitted_preview: Optional[QImage] = None
+        self._last_emitted_program: Optional[QImage] = None
         self._had_output = False
         self._had_program = False
         self._black_cache: Optional[QImage] = None
@@ -175,6 +176,8 @@ class OutputManager(QObject):
             return
         self._program = source
         self._last_emitted_output = None
+        self._last_emitted_preview = None
+        self._last_emitted_program = None
         self._last_content = None
         self._last_program = None
         self._had_program = False
@@ -262,8 +265,11 @@ class OutputManager(QObject):
         target = 1.0 if enabled else 0.0
 
         if smooth:
-            grab_full_frame = getattr(self._program, "grab_full_frame", None)
-            snap = grab_full_frame() if callable(grab_full_frame) else self._last_content
+            if self._freeze and self._freeze_frame is not None:
+                snap = self._freeze_frame.copy()
+            else:
+                grab_full_frame = getattr(self._program, "grab_full_frame", None)
+                snap = grab_full_frame() if callable(grab_full_frame) else self._last_content
             self._black_snapshot = (
                 snap if snap is not None and not snap.isNull() else None
             )
@@ -450,16 +456,25 @@ class OutputManager(QObject):
     # Эмиссия кадров
     # ------------------------------------------------------------------
     def _emit_preview(self, image: Optional[QImage]) -> None:
-        if image is not None:
-            self.preview_frame.emit(image)
+        if image is None:
+            image = self._black_frame_for(self._frame_size())
+        if image is self._last_emitted_preview:
+            return
+        self._last_emitted_preview = image
+        self.preview_frame.emit(image)
 
     def _emit_program(self, image: Optional[QImage]) -> None:
         if image is not None:
+            if image is self._last_emitted_program:
+                return
+            self._last_emitted_program = image
             self._had_program = True
             self.program_frame.emit(image)
-        elif self._had_program:
-            self._had_program = False
-            self.program_frame.emit(QImage())
+        else:
+            self._last_emitted_program = None
+            if self._had_program:
+                self._had_program = False
+                self.program_frame.emit(QImage())
 
     def _emit_output(self, image: Optional[QImage]) -> None:
         if (
@@ -490,10 +505,11 @@ class OutputManager(QObject):
         self._last_content = None
         self._last_output = None
         self._last_emitted_output = None
+        self._last_emitted_preview = None
+        self._last_emitted_program = None
         self._freeze_frame = None
         self._black_snapshot = None
         self._black_cache = None
-        gc.collect()
 
     # ------------------------------------------------------------------
     # Вспомогательное

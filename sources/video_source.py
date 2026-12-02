@@ -31,10 +31,8 @@ class VideoSource(BaseSource):
         self._muted = False
         self._preview_interval = 1.0 / 12.0
         self._last_preview_time = 0.0
-        self._full_frame: Optional[QImage] = None
         self._preview_enabled = True
         self._first_1080p_frame: Optional[QImage] = None
-        self._last_video_frame: Optional[QVideoFrame] = None
         self._source_ready = False
         self._initializing_preview = True
         self._native_output_widget = None
@@ -46,6 +44,7 @@ class VideoSource(BaseSource):
         self._audio_fade_step = 0.0
         self._pending_pause_after_fade = False
         self._pending_reset_after_fade = False
+        self._has_poster_frame = False
         self._audio_gen = 0
 
         self._player = QMediaPlayer(self)
@@ -80,9 +79,7 @@ class VideoSource(BaseSource):
     def stop(self) -> None:
         super().stop()
         self._player.stop()
-        self._full_frame = None
         self._first_1080p_frame = None
-        self._last_video_frame = None
         self._frame = None
 
     def set_loop(self, loop: bool) -> None:
@@ -101,11 +98,20 @@ class VideoSource(BaseSource):
         self._native_output_widget = widget
 
     def grab_full_frame(self) -> Optional[QImage]:
-        if self._last_video_frame is not None and self._last_video_frame.isValid():
-            image = self._last_video_frame.toImage()
-            if not image.isNull():
-                return image
-        return self._full_frame.copy() if self._full_frame is not None else None
+        if (
+            self._first_1080p_frame is not None
+            and not self._first_1080p_frame.isNull()
+            and (
+                not self._is_playing
+                or self._frame is None
+                or self._frame.isNull()
+                or self._frame.width() < self._first_1080p_frame.width()
+            )
+        ):
+            return self._first_1080p_frame.copy()
+        if self._frame is not None and not self._frame.isNull():
+            return self._frame.copy()
+        return self._first_1080p_frame.copy() if self._first_1080p_frame is not None else None
 
     def _start_audio_ramp(
         self, target_vol: float, duration_ms: int = 45,
@@ -135,7 +141,6 @@ class VideoSource(BaseSource):
                     self._player.pause()
                     if self._pending_reset_after_fade:
                         self._player.setPosition(0)
-                        self.position_changed.emit(0)
             self._pending_pause_after_fade = False
             self._pending_reset_after_fade = False
 
@@ -186,6 +191,7 @@ class VideoSource(BaseSource):
         was_playing = self._is_playing
         had_sound = not self._muted and self._current_audio_vol > 0.01
         self._is_playing = False
+        self.position_changed.emit(0)
         if was_playing and had_sound:
             self._pending_reset_after_fade = True
             self._user_paused = was_user_paused
@@ -211,17 +217,34 @@ class VideoSource(BaseSource):
         self._player.setPosition(position_ms)
 
     def set_preview_enabled(self, enabled: bool) -> None:
-        self._preview_enabled = bool(enabled)
+        enabled = bool(enabled)
+        self._preview_enabled = enabled
+        if enabled and not self._is_playing:
+            if self._frame is None and self._first_1080p_frame is None:
+                self._initializing_preview = True
+                self._audio.setVolume(0.0)
+                self._player.play()
+        if not enabled and not self._pending_reset_after_fade:
+            self._fade_audio_timer.stop()
+            if self._has_poster_frame:
+                self._player.pause()
 
     def set_high_res_transition(self, enabled: bool) -> None:
         self._high_res_transition = bool(enabled)
-        if not enabled:
-            self._full_frame = None
         if enabled:
-            image = None
-            if self._last_video_frame is not None and self._last_video_frame.isValid():
-                image = self._last_video_frame.toImage()
-            if image is None or image.isNull():
+            image = self._frame
+            if (
+                self._first_1080p_frame is not None
+                and not self._first_1080p_frame.isNull()
+                and (
+                    not self._is_playing
+                    or image is None
+                    or image.isNull()
+                    or image.width() < self._first_1080p_frame.width()
+                )
+            ):
+                image = self._first_1080p_frame
+            elif image is None or image.isNull():
                 image = self._first_1080p_frame
             if image is not None and not image.isNull():
                 if image.width() > 1920 or image.height() > 1080:
@@ -233,14 +256,13 @@ class VideoSource(BaseSource):
                     )
                 else:
                     scaled = image
-                self._full_frame = scaled
                 self._publish(scaled)
 
     def set_volume(self, volume: float) -> None:
         self._volume = max(0.0, min(1.0, float(volume)))
         if not self._fade_audio_timer.isActive():
-            self._current_audio_vol = self._volume
-            self._audio.setVolume(self._volume ** 2)
+            self._current_audio_vol = 0.0 if self._muted else self._volume
+            self._audio.setVolume(0.0 if self._muted else self._volume ** 2)
 
     def set_muted(self, muted: bool) -> None:
         self._muted = bool(muted)
@@ -256,56 +278,77 @@ class VideoSource(BaseSource):
 
     @Slot(QVideoFrame)
     def _on_preview_frame(self, frame: QVideoFrame) -> None:
-        if self._native_output_widget is not None and frame.isValid():
-            target_sink = self._native_output_widget.videoSink()
-            if target_sink is not None:
-                target_sink.setVideoFrame(frame)
-        if getattr(self, "_closed", False) or (
-            not self._active and not self._initializing_preview
-        ):
-            return
-        if frame.isValid():
-            self._last_video_frame = frame
-        if frame.isValid() and self._initializing_preview:
-            init_img = frame.toImage()
-            if not init_img.isNull():
-                first_frame = init_img
-                if init_img.width() > 1920 or init_img.height() > 1080:
-                    first_frame = init_img.scaled(
-                        1920,
-                        1080,
+        try:
+            if self._native_output_widget is not None and frame.isValid():
+                target_sink = self._native_output_widget.videoSink()
+                if target_sink is not None:
+                    target_sink.setVideoFrame(frame)
+            if getattr(self, "_closed", False) or (
+                not self._active and not self._initializing_preview
+            ):
+                return
+            if frame.isValid() and self._initializing_preview:
+                init_img = frame.toImage()
+                if not init_img.isNull():
+                    first_frame = init_img
+                    if init_img.width() > 1920 or init_img.height() > 1080:
+                        first_frame = init_img.scaled(
+                            1920,
+                            1080,
+                            Qt.AspectRatioMode.KeepAspectRatio,
+                            Qt.TransformationMode.FastTransformation,
+                        )
+                    self._first_1080p_frame = first_frame.copy()
+                    self._frame = first_frame.scaled(
+                        640,
+                        360,
                         Qt.AspectRatioMode.KeepAspectRatio,
                         Qt.TransformationMode.FastTransformation,
                     )
-                self._first_1080p_frame = first_frame.copy()
-                self._full_frame = first_frame
-                self._player.pause()
-                self._player.setPosition(0)
-                self._initializing_preview = False
-                self._publish(first_frame)
-        if not self._preview_enabled and not self._high_res_transition:
-            return
-        now = time.monotonic()
-        interval = (1.0 / 30.0) if self._high_res_transition else self._preview_interval
-        if now - self._last_preview_time < interval:
-            return
-        self._last_preview_time = now
-        image = frame.toImage()
-        if image.isNull():
-            return
-        if self._high_res_transition:
-            if image.width() > 1920 or image.height() > 1080:
-                scaled = image.scaled(1920, 1080, Qt.AspectRatioMode.KeepAspectRatio,
+                    self._has_poster_frame = True
+                    self._player.pause()
+                    self._player.setPosition(0)
+                    self._initializing_preview = False
+                    self._publish(first_frame)
+            if not self._has_poster_frame:
+                image = frame.toImage()
+                if not image.isNull():
+                    if image.width() > 1920 or image.height() > 1080:
+                        poster = image.scaled(
+                            1920,
+                            1080,
+                            Qt.AspectRatioMode.KeepAspectRatio,
+                            Qt.TransformationMode.FastTransformation,
+                        )
+                    else:
+                        poster = image
+                    self._frame = poster
+                    self._publish(poster)
+                    self._has_poster_frame = True
+            if not self._preview_enabled and not self._high_res_transition:
+                return
+            now = time.monotonic()
+            interval = (1.0 / 30.0) if self._high_res_transition else self._preview_interval
+            if now - self._last_preview_time < interval:
+                return
+            self._last_preview_time = now
+            image = frame.toImage()
+            if image.isNull():
+                return
+            if self._high_res_transition:
+                if image.width() > 1920 or image.height() > 1080:
+                    scaled = image.scaled(1920, 1080, Qt.AspectRatioMode.KeepAspectRatio,
+                                          Qt.TransformationMode.FastTransformation)
+                    del image
+                else:
+                    scaled = image
+            else:
+                scaled = image.scaled(640, 360, Qt.AspectRatioMode.KeepAspectRatio,
                                       Qt.TransformationMode.FastTransformation)
                 del image
-            else:
-                scaled = image
-        else:
-            scaled = image.scaled(640, 360, Qt.AspectRatioMode.KeepAspectRatio,
-                                  Qt.TransformationMode.FastTransformation)
-            del image
-        self._full_frame = scaled
-        self._publish(scaled)
+            self._publish(scaled)
+        finally:
+            del frame
 
     @Slot(int)
     def _on_duration_changed(self, duration_ms: int) -> None:

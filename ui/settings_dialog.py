@@ -5,13 +5,54 @@ from __future__ import annotations
 import json
 import shutil
 import sys
+import urllib.request
 from pathlib import Path
+from urllib.parse import urlunsplit
 
-from PySide6.QtGui import QKeySequence
-from PySide6.QtWidgets import QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSpinBox, QWidget, QKeySequenceEdit
+from PySide6.QtCore import QThread, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QKeySequence
+from PySide6.QtWidgets import QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QSpinBox, QWidget, QKeySequenceEdit
 
+from core.audio_overlay import AudioOverlayManager
+
+
+APP_VERSION = "1.8"
+GITHUB_RELEASES_URL = urlunsplit(("https", "github.com", "/WhatABee/PyVideoMixer/releases", "", ""))
+GITHUB_RELEASES_API = GITHUB_RELEASES_URL.replace("github.", "api.github.", 1).replace("/WhatABee/", "/repos/WhatABee/", 1) + "?per_page=5"
 
 _COLOR_PRESETS = ("#2563eb", "#0f766e", "#7c3aed", "#15803d", "#ea580c", "#dc2626", "#db2777")
+
+
+class _UpdateCheckWorker(QThread):
+    finished_check = Signal(bool, str, str, str)
+
+    def run(self) -> None:
+        try:
+            request = urllib.request.Request(
+                GITHUB_RELEASES_API,
+                headers={"User-Agent": "PyVideoMixer-Updater"},
+            )
+            with urllib.request.urlopen(request, timeout=6) as response:
+                releases = json.loads(response.read().decode("utf-8"))
+            published = [r for r in releases if isinstance(r, dict) and not r.get("draft")]
+            if not published:
+                self.finished_check.emit(True, f"v{APP_VERSION}", GITHUB_RELEASES_URL, "no_releases")
+                return
+            release = published[0]
+            latest_tag = str(release.get("tag_name", ""))
+            download_url = next(
+                (
+                    str(asset.get("browser_download_url", ""))
+                    for asset in release.get("assets", [])
+                    if isinstance(asset, dict)
+                    and str(asset.get("name", "")).lower().endswith(".zip")
+                    and asset.get("browser_download_url")
+                ),
+                str(release.get("html_url", "")) or GITHUB_RELEASES_URL,
+            )
+            self.finished_check.emit(True, latest_tag, download_url, "")
+        except Exception as error:
+            self.finished_check.emit(False, "", "", str(error))
 
 
 def _create_color_picker_row(initial_hex: str) -> tuple[QWidget, QLineEdit]:
@@ -51,7 +92,7 @@ def _create_color_picker_row(initial_hex: str) -> tuple[QWidget, QLineEdit]:
 class SettingsDialog(QDialog):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Настройки")
+        self.setWindowTitle("Настройки — PyVideoMixer v1.8")
         self.setMinimumWidth(520)
         self._path = self._settings_path()
         data = self._load()
@@ -72,6 +113,18 @@ class SettingsDialog(QDialog):
         form.addRow("Внешний плеер:", self.player)
         form.addRow("", browse)
         form.addRow("Лимит предпросмотра:", self.preview_fps)
+
+        form.addRow(QLabel("Аудиодорожки"))
+        clear_audio_cache = QPushButton("Очистить кэш аудиодорожек")
+        def clear_audio_cache_clicked() -> None:
+            parent = self.parent()
+            manager = getattr(parent, "audio_manager", None)
+            if manager is not None:
+                manager.clear_all_cache()
+            else:
+                AudioOverlayManager.clear_all_cache()
+        clear_audio_cache.clicked.connect(clear_audio_cache_clicked)
+        form.addRow("", clear_audio_cache)
 
         form.addRow(QLabel("Дизайн"))
         self.theme_combo = QComboBox()
@@ -125,6 +178,14 @@ class SettingsDialog(QDialog):
         form.addRow("Слайд назад:", self.prev_slide_edit)
         form.addRow("", reset_keys_btn)
 
+        form.addRow(QLabel("Обновления"))
+        self.check_update_btn = QPushButton("Проверить обновления")
+        self.update_status_label = QLabel(f"Текущая версия: v{APP_VERSION}")
+        self.check_update_btn.clicked.connect(self._check_updates)
+        form.addRow("Статус:", self.update_status_label)
+        form.addRow("", self.check_update_btn)
+        self._update_worker = None
+
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         buttons.button(QDialogButtonBox.StandardButton.Ok).setText("ОК")
         buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("Отмена")
@@ -169,6 +230,59 @@ class SettingsDialog(QDialog):
         if path:
             self.player.setText(path)
 
+    def _check_updates(self) -> None:
+        if self._update_worker is not None and self._update_worker.isRunning():
+            return
+        self.check_update_btn.setEnabled(False)
+        self.update_status_label.setText("Проверка обновлений...")
+        self._update_worker = _UpdateCheckWorker(self)
+        self._update_worker.finished_check.connect(self._on_updates_checked)
+        self._update_worker.finished.connect(lambda: self.check_update_btn.setEnabled(True))
+        self._update_worker.start()
+
+    @staticmethod
+    def _version_tuple(value: str) -> tuple[int, ...]:
+        value = value.lstrip("vV")
+        parts = []
+        for part in value.split("."):
+            digits = "".join(character for character in part if character.isdigit())
+            parts.append(int(digits or 0))
+        return tuple(parts or [0])
+
+    def _on_updates_checked(self, ok: bool, latest_tag: str, download_url: str, error_msg: str) -> None:
+        if not ok:
+            self.update_status_label.setText(f"Ошибка проверки: {error_msg}")
+            return
+        if error_msg == "no_releases":
+            self.update_status_label.setText(f"Релизов пока нет (текущая: v{APP_VERSION})")
+            if QMessageBox.question(
+                self,
+                "Обновления",
+                "Релизов пока нет. Открыть страницу релизов?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            ) == QMessageBox.StandardButton.Yes:
+                QDesktopServices.openUrl(QUrl(GITHUB_RELEASES_URL))
+            return
+        if self._version_tuple(latest_tag) > self._version_tuple(APP_VERSION):
+            self.update_status_label.setText(f"Доступна новая версия: {latest_tag}")
+            if QMessageBox.question(
+                self,
+                "Доступно обновление",
+                f"Доступна версия {latest_tag}. Открыть ссылку скачивания?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            ) == QMessageBox.StandardButton.Yes:
+                QDesktopServices.openUrl(QUrl(download_url))
+        else:
+            self.update_status_label.setText(f"У вас актуальная версия ({latest_tag})")
+
+    def _stop_update_worker(self) -> None:
+        worker = self._update_worker
+        if worker is not None and worker.isRunning():
+            worker.requestInterruption()
+            worker.quit()
+            worker.wait(1000)
+        self._update_worker = None
+
     def settings(self) -> dict:
         from ui.style import _normalize_hex_color
         return {
@@ -186,8 +300,13 @@ class SettingsDialog(QDialog):
         }
 
     def accept(self) -> None:
+        self._stop_update_worker()
         self._path.write_text(json.dumps(self.settings(), ensure_ascii=False, indent=2), encoding="utf-8")
         super().accept()
+
+    def reject(self) -> None:
+        self._stop_update_worker()
+        super().reject()
 
     @classmethod
     def load_settings(cls) -> dict:

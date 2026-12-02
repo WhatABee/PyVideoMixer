@@ -6,7 +6,7 @@ import ctypes
 from pathlib import Path
 from typing import List, Optional, Tuple
 
-from PySide6.QtCore import QEvent, QSignalBlocker, Qt, QTimer
+from PySide6.QtCore import QEvent, QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtGui import QFont, QGuiApplication, QImage, QKeySequence, QScreen, QShortcut
 from PySide6.QtMultimedia import QVideoFrame
 from PySide6.QtWidgets import (
@@ -38,6 +38,8 @@ from PySide6.QtWidgets import (
 )
 
 from core.output_manager import OutputManager
+from core.audio_overlay import AudioOverlayManager
+from core.script_matcher import match_script
 from sources.base import BaseSource
 from sources.image_source import ImageSource
 from sources.pdf_source import PdfSource
@@ -45,21 +47,38 @@ from sources.folder_source import FolderSource
 from sources.pptx_source import PptxSource
 from sources.screen_source import ScreenSource
 from sources.video_source import VideoSource
+from sources.factory import MediaSourceFactory, FILE_FILTER
+from controllers.slideshow_controller import SlideshowController
+from controllers.media_controller import MediaController
+from controllers.screen_controller import ScreenController
 from ui.output_window import BlackOverlayWindow, OutputWindow, VideoOutputWindow
+from ui.audio_overlay_widget import AudioOverlayPanel
 from ui.settings_dialog import SettingsDialog
 from core.external_player import ExternalPlayer
 from ui.preview_widget import ScreenWidget
 from ui.style import set_active_property
 
-VIDEO_EXTENSIONS = {".mp4", ".mkv", ".mov", ".avi", ".m4v", ".webm"}
-IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
-PRESENTATION_EXTENSIONS = {".pptx", ".ppt"}
-FILE_FILTER = (
-    "Медиа (*.png *.jpg *.jpeg *.webp *.bmp *.pdf *.pptx *.ppt "
-    "*.mp4 *.mkv *.mov *.avi *.m4v *.webm);;"
-    "Презентации (*.pdf *.pptx *.ppt);;"
-    "Все файлы (*)"
-)
+class _MediaListWidget(QListWidget):
+    files_dropped = Signal(list)
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.setAcceptDrops(True)
+
+    def dragEnterEvent(self, event) -> None:  # noqa: N802 - Qt API
+        if event.mimeData().hasUrls() and any(url.isLocalFile() for url in event.mimeData().urls()):
+            event.acceptProposedAction()
+        else:
+            super().dragEnterEvent(event)
+
+    def dropEvent(self, event) -> None:  # noqa: N802 - Qt API
+        paths = [url.toLocalFile() for url in event.mimeData().urls() if url.isLocalFile()]
+        if paths:
+            self.files_dropped.emit(paths)
+            event.acceptProposedAction()
+        else:
+            super().dropEvent(event)
+
 
 SOURCE_PREFIX = {
     "image": "IMG",
@@ -158,11 +177,12 @@ class MainWindow(QMainWindow):
 
     def __init__(self) -> None:
         super().__init__()
-        self.setWindowTitle("PyVideoMixer — пульт оператора")
+        self.setWindowTitle("PyVideoMixer v1.8 — пульт оператора")
         self.resize(1400, 800)
         self.setMinimumSize(1120, 660)
 
         self.output = OutputManager(self, fps=60, transition_ms=800)
+        self.audio_manager = AudioOverlayManager(self)
         self.output_window = OutputWindow()
         self.video_output_window = VideoOutputWindow()
         self.black_overlay = BlackOverlayWindow()
@@ -201,15 +221,13 @@ class MainWindow(QMainWindow):
         self._program_play_btn: Optional[QPushButton] = None
         self._preview_rendering = True
         self._program_rendering = True
-        self._screens_initialized = False
-
-        self._slide_source: Optional[PdfSource] = None
-        self._slide_role = ""
-        self._slide_timer = QTimer(self)
-        self._slide_timer.timeout.connect(self._on_slide_timer)
+        self.media = MediaController(self)
+        self.screen_ctrl = ScreenController(self)
+        self.slideshow = SlideshowController(self)
 
         self._build_ui()
         self._connect_signals()
+        self.audio_manager.volume_balance_changed.connect(self._on_audio_balance_changed)
         app = QApplication.instance()
         if app is not None:
             app.installEventFilter(self)
@@ -267,7 +285,7 @@ class MainWindow(QMainWindow):
         self.media_box = QGroupBox("МЕДИАПУЛ")
         media_box = self.media_box
         media_layout = QVBoxLayout(media_box)
-        self.media_list = QListWidget()
+        self.media_list = _MediaListWidget()
         self.media_list.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
         self.media_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.media_list.setWordWrap(True)
@@ -582,6 +600,7 @@ class MainWindow(QMainWindow):
 
         self.media_list.currentItemChanged.connect(self._on_media_selected)
         self.media_list.model().rowsMoved.connect(self._on_media_rows_moved)
+        self.media_list.files_dropped.connect(self._add_file_paths)
         self.add_files_btn.clicked.connect(self._add_files)
         self.add_folder_btn.clicked.connect(self._add_folder)
         self.add_capture_btn.clicked.connect(self._add_capture)
@@ -678,129 +697,26 @@ class MainWindow(QMainWindow):
     # ==================================================================
     # Медиапул
     # ==================================================================
-    def _create_source(self, path: str) -> BaseSource:
-        extension = Path(path).suffix.lower()
-        name = Path(path).name
-        if extension == ".pdf":
-            return PdfSource(name, path)
-        if extension in PRESENTATION_EXTENSIONS:
-            return PptxSource(name, path)
-        if extension in VIDEO_EXTENSIONS:
-            return VideoSource(name, path, loop=True)
-        if extension in IMAGE_EXTENSIONS:
-            return ImageSource(name, path)
-        raise ValueError(f"Неподдерживаемый формат: {extension or 'без расширения'}")
+    def _add_files(self) -> int:
+        return self.media.add_files()
 
-    def _add_files(self) -> None:
-        files, _selected = QFileDialog.getOpenFileNames(
-            self,
-            "Добавить медиа",
-            "",
-            FILE_FILTER,
-            options=QFileDialog.Option.DontUseNativeDialog,
-        )
-        for path in files:
-            try:
-                source = self._create_source(path)
-                source.start()
-            except Exception as exc:  # noqa: BLE001
-                QMessageBox.warning(
-                    self,
-                    "Ошибка источника",
-                    f"Не удалось добавить файл:\n{path}\n\n{exc}",
-                )
-                continue
-            self._register_source(source)
+    def _add_file_paths(self, paths: list[str]) -> int:
+        return self.media.add_file_paths(paths)
 
     def _add_folder(self) -> None:
-        path = QFileDialog.getExistingDirectory(
-            self,
-            "Добавить папку с фото",
-            "",
-            options=QFileDialog.Option.DontUseNativeDialog,
-        )
-        if not path:
-            return
-        try:
-            source = FolderSource(Path(path).name, path)
-            source.start()
-        except Exception as exc:  # noqa: BLE001
-            QMessageBox.warning(
-                self,
-                "Ошибка источника",
-                f"Не удалось добавить папку:\n{path}\n\n{exc}",
-            )
-            return
-        self._register_source(source)
+        self.media.add_folder()
 
     def _add_capture(self) -> None:
-        dialog = CaptureDialog(self)
-        if not dialog.exec():
-            return
-        monitor, hwnd, fps, title = dialog.settings()
-        if hwnd is not None:
-            name = f"Захват: {title[:48]}"
-        else:
-            name = f"Захват: экран {monitor + 1}"
-        try:
-            source = ScreenSource(name=name, monitor_index=monitor, hwnd=hwnd, fps=fps)
-            source.start()
-        except Exception as exc:  # noqa: BLE001
-            QMessageBox.warning(self, "Ошибка захвата", str(exc))
-            return
-        self._register_source(source)
+        self.media.add_capture()
 
     def _register_source(self, source: BaseSource) -> None:
-        source.error.connect(self._on_source_error)
-        if isinstance(source, PdfSource):
-            source.page_changed.connect(
-                lambda index, count, src=source: self._on_pdf_page_changed(src, index, count)
-            )
-        if isinstance(source, PptxSource):
-            source.converted.connect(
-                lambda _path, src=source: self.statusBar().showMessage(
-                    f"{src.name}: презентация сконвертирована в PDF", 6000
-                )
-            )
-        source.changed.connect(lambda src=source: self._update_item_text(src))
-
-        self.sources.append(source)
-        item = QListWidgetItem()
-        item.setData(Qt.ItemDataRole.UserRole, source)
-        self.media_list.addItem(item)
-        self._update_item_text(source)
-        self.media_list.setCurrentItem(item)
+        self.media.register_source(source)
 
     def _remove_selected(self) -> None:
-        item = self.media_list.currentItem()
-        if item is None:
-            return
-        source = item.data(Qt.ItemDataRole.UserRole)
-        if source is self.program_source:
-            QMessageBox.information(
-                self,
-                "Источник в эфире",
-                "Источник находится в Program. Сначала переключите эфир "
-                "на другой источник (CUT/FADE).",
-            )
-            return
-
-        row = self.media_list.row(item)
-        self.media_list.takeItem(row)
-        if source in self.sources:
-            self.sources.remove(source)
-        if source is self.home_source:
-            self.home_source = None
-        QTimer.singleShot(20, lambda s=source: self._dispose_source(s))
+        self.media.remove_selected()
 
     def _dispose_source(self, source: BaseSource) -> None:
-        try:
-            source.stop()
-        except Exception as exc:  # noqa: BLE001
-            self.statusBar().showMessage(f"Остановка источника: {exc}", 5000)
-        self.output.release_cached_frames()
-        self.video_output_window._last_image = None
-        source.deleteLater()
+        self.media.dispose_source(source)
 
     def _on_media_selected(
         self,
@@ -838,38 +754,16 @@ class MainWindow(QMainWindow):
         self.media_list.setCurrentRow(index)
 
     def _on_media_rows_moved(self, *_args) -> None:
-        self.sources = [
-            self.media_list.item(index).data(Qt.ItemDataRole.UserRole)
-            for index in range(self.media_list.count())
-        ]
-        for source in self.sources:
-            self._update_item_text(source)
+        self.media.on_rows_moved(*_args)
 
     def _update_item_text(self, source: BaseSource) -> None:
-        item = self._find_item(source)
-        if item is None:
-            return
-        index = self.media_list.row(item)
-        shortcut_prefix = f"[{index + 1}] " if index < 9 else ""
-        prefix = SOURCE_PREFIX.get(source.kind, "SRC")
-        home_prefix = "★ " if source is self.home_source else ""
-        suffix = ""
-        if isinstance(source, PptxSource) and not source.page_count:
-            stage = source.stage or "конвертация…"
-            suffix = f"  [{stage} → PDF]"
-        elif isinstance(source, PdfSource) and source.page_count:
-            suffix = f"  [{source.page_index + 1}/{source.page_count}]"
-        item.setText(f"{shortcut_prefix}{home_prefix}[{prefix}] {source.name}{suffix}")
-        item.setToolTip(item.text())
+        self.media.update_item_text(source)
 
     def _find_item(self, source: BaseSource) -> Optional[QListWidgetItem]:
-        for index in range(self.media_list.count()):
-            item = self.media_list.item(index)
-            if item.data(Qt.ItemDataRole.UserRole) is source:
-                return item
-        return None
+        return self.media.find_item(source)
 
     # ==================================================================
+    #    # ==================================================================
     # Панель выбранного источника
     # ==================================================================
     @classmethod
@@ -972,7 +866,9 @@ class MainWindow(QMainWindow):
             self._video_play_btn = QPushButton(
                 "⏸ Пауза" if source._is_playing else "⏯ Старт"
             )
+            self._video_play_btn.setEnabled(False)
             self._video_play_btn.setFont(QFont("Segoe UI Symbol"))
+            self._sync_video_play_btn_enabled()
             self._video_play_btn.clicked.connect(source.toggle_play_pause)
             reset_btn = QPushButton("⏹ В начало")
             reset_btn.setFont(QFont("Segoe UI Symbol"))
@@ -993,39 +889,51 @@ class MainWindow(QMainWindow):
             )
             seek_row.addWidget(self._video_position_slider, 1)
             seek_row.addWidget(self._video_time_label)
+            loop = QCheckBox("Loop")
+            loop.setChecked(source.loop)
+            loop.toggled.connect(source.set_loop)
+            seek_row.addWidget(loop)
             self.source_layout.addLayout(seek_row)
 
             audio_row = QHBoxLayout()
-            self._video_mute_btn = QPushButton("🔊")
+            self._video_mute_btn = QPushButton("🔇" if source._muted else "🔊")
             self._video_mute_btn.setFont(QFont("Segoe UI Symbol"))
             self._video_mute_btn.setCheckable(True)
+            self._video_mute_btn.setChecked(source._muted)
             self._video_mute_btn.setToolTip("Включить или выключить звук")
             self._video_mute_btn.toggled.connect(self._on_video_mute_toggled)
             self._video_volume_slider = QSlider(Qt.Orientation.Horizontal)
             self._video_volume_slider.setRange(0, 100)
-            self._video_volume_slider.setValue(100)
+            vol_pct = round(source._volume * 100)
+            self._video_volume_slider.setValue(vol_pct)
             self._video_volume_slider.valueChanged.connect(
                 lambda value, src=source: src.set_volume(value / 100.0)
             )
             self._video_volume_slider.valueChanged.connect(self._on_video_volume_changed)
-            self._video_volume_label = QLabel("100%")
+            self._video_volume_label = QLabel(f"{vol_pct}%")
             self._video_volume_label.setMinimumWidth(38)
             audio_row.addWidget(self._video_mute_btn)
             audio_row.addWidget(self._video_volume_slider, 1)
             audio_row.addWidget(self._video_volume_label)
             self.source_layout.addLayout(audio_row)
-
-            loop = QCheckBox("Зациклить (Loop)")
-            loop.setChecked(source.loop)
-            loop.toggled.connect(source.set_loop)
-            self.source_layout.addWidget(loop)
         else:
             info = QLabel(source.info())
             info.setWordWrap(True)
             info.setStyleSheet("color:#8b95a3;")
             self.source_layout.addWidget(info)
 
+        if not isinstance(source, ScreenSource):
+            self.source_layout.addWidget(AudioOverlayPanel(source, self.audio_manager, self))
         self.source_layout.addStretch(1)
+
+    def _on_audio_balance_changed(self, source, video_volume: float) -> None:
+        if source is not self._video_controls_source or self._video_volume_slider is None:
+            return
+        vol_pct = round(video_volume * 100)
+        with QSignalBlocker(self._video_volume_slider):
+            self._video_volume_slider.setValue(vol_pct)
+        if self._video_volume_label is not None:
+            self._video_volume_label.setText(f"{vol_pct}%")
 
     @staticmethod
     def _format_video_time(position_ms: int) -> str:
@@ -1057,7 +965,18 @@ class MainWindow(QMainWindow):
         source = self._video_controls_source
         if self._video_play_btn is not None:
             self._video_play_btn.setText("⏸ Пауза" if playing else "▶ Старт")
+        self._sync_video_play_btn_enabled()
         self._sync_slot_play_buttons()
+        self.audio_manager.on_program_changed(self.program_source, self.output.freeze_active, self.output.black_active)
+
+    def _sync_video_play_btn_enabled(self) -> None:
+        if self._video_play_btn is not None:
+            can_play = bool(
+                self._output_active
+                and self._video_controls_source is not None
+                and self._video_controls_source is self.program_source
+            )
+            self._video_play_btn.setEnabled(can_play)
 
     def _toggle_slot_rendering(self, role: str) -> None:
         if role == "preview":
@@ -1147,6 +1066,7 @@ class MainWindow(QMainWindow):
         ):
             button.setEnabled(enabled)
             button.setToolTip(tooltip)
+        self._sync_video_play_btn_enabled()
 
     def _keep_windows_awake(self) -> None:
         try:
@@ -1171,10 +1091,12 @@ class MainWindow(QMainWindow):
             target.set_high_res_transition(True)
             target.set_muted(target._muted)
         self.output.cut()
+        self.audio_manager.on_program_changed(self.program_source, self.output.freeze_active, self.output.black_active)
         self._sync_video_preview_states()
         self._refresh_captions()
         self._refresh_slide_target()
         self._sync_slot_play_buttons()
+        self._sync_video_play_btn_enabled()
 
     def _fade(self, pause_incoming: bool = False) -> None:
         self._is_cut_transition = False
@@ -1197,10 +1119,12 @@ class MainWindow(QMainWindow):
             self.output._last_content = live_frame
         self.program_source = target
         self.output.fade(int(self.fade_duration.value() * 1000))
+        self.audio_manager.on_program_changed(self.program_source, self.output.freeze_active, self.output.black_active)
         self._sync_video_preview_states()
         self._refresh_captions()
         self._refresh_slide_target()
         self._sync_slot_play_buttons()
+        self._sync_video_play_btn_enabled()
 
     def _on_transition_finished(self, outgoing: object, incoming: object) -> None:
         if isinstance(outgoing, VideoSource) and outgoing is not incoming:
@@ -1271,6 +1195,8 @@ class MainWindow(QMainWindow):
                 self.output_window.raise_()
 
     def _grab_live_program_frame(self) -> Optional[QImage]:
+        if self.output.freeze_active and self.output._freeze_frame is not None:
+            return self.output._freeze_frame.copy()
         source = self.program_source
         grab_full_frame = getattr(source, "grab_full_frame", None)
         if callable(grab_full_frame):
@@ -1283,6 +1209,7 @@ class MainWindow(QMainWindow):
         snapshot = self._grab_live_program_frame() if checked else None
         self.output.set_freeze(checked, snapshot)
         self._sync_native_output()
+        self.audio_manager.on_program_changed(self.program_source, checked, self.output.black_active)
 
     def _on_black_toggled(self, checked: bool) -> None:
         smooth = self.smooth_ftb.isChecked()
@@ -1295,6 +1222,7 @@ class MainWindow(QMainWindow):
         if smooth and snapshot is not None and not snapshot.isNull():
             self.output._black_snapshot = snapshot
         self._sync_native_output()
+        self.audio_manager.on_program_changed(self.program_source, self.output.freeze_active, checked)
 
     def _on_output_state_changed(self) -> None:
         self._sync_master_state()
@@ -1467,231 +1395,61 @@ class MainWindow(QMainWindow):
     # Слайд-шоу (PDF, PPTX и альбомы фото)
     # ==================================================================
     def _refresh_slide_target(self) -> None:
-        """Цель панели: PDF/PPTX/альбом в Program, иначе в Preview."""
-        program_pdf = (
-            self.program_source if isinstance(self.program_source, PdfSource) else None
-        )
-        preview_pdf = (
-            self.preview_source if isinstance(self.preview_source, PdfSource) else None
-        )
-
-        if program_pdf is not None:
-            target, role = program_pdf, "PROGRAM"
-        elif preview_pdf is not None:
-            target, role = preview_pdf, "PREVIEW"
-        else:
-            target, role = None, ""
-
-        if target is not self._slide_source:
-            # Смена активной презентации всегда останавливает автопрокрутку.
-            self._slide_timer.stop()
-            self._slide_source = target
-        self._slide_role = role
-        self._sync_slide_panel()
+        self.slideshow.refresh_target()
 
     def _sync_slide_panel(self) -> None:
-        target = self._slide_source
-        active = target is not None and target.page_count > 0
-        count = target.page_count if target is not None else 0
-        index = target.page_index if active else 0
-        playing = self._slide_timer.isActive()
-
-        self.slide_prev_btn.setEnabled(active and index > 0)
-        self.slide_next_btn.setEnabled(active and index < count - 1)
-        self.slide_play_btn.setEnabled(active and count > 1)
-        self.slide_stop_btn.setEnabled(active)
-        self.slide_number.setEnabled(active)
-
-        blocker = QSignalBlocker(self.slide_number)
-        self.slide_number.setRange(1, max(1, count))
-        self.slide_number.setValue(index + 1 if active else 1)
-        blocker.unblock()
-
-        self.slide_total_label.setText(f"/ {count}" if count else "/ —")
-
-        if target is None:
-            self.slide_target_label.setText(
-                "Презентация или альбом не выбраны · добавьте PDF/PPTX "
-                "или папку фото, либо выберите источник в Preview"
-            )
-        else:
-            role = f" · {self._slide_role}" if self._slide_role else ""
-            self.slide_target_label.setText(f"Слайд-шоу: {target.name}{role}")
-
-        self.slide_play_btn.setText("⏸ Пауза" if playing else "⏯ Старт")
-        set_active_property(self.slide_play_btn, playing)
+        self.slideshow.sync_panel()
 
     def _apply_slide_interval(self) -> None:
-        self._slide_timer.setInterval(
-            max(500, int(round(self.slide_interval.value() * 1000)))
-        )
+        self.slideshow.apply_interval()
 
-    def _on_slide_interval_changed(self, _value: float) -> None:
-        self._apply_slide_interval()
-        if self._slide_timer.isActive():
-            self._slide_timer.start()  # перезапустить отсчет с новым интервалом
+    def _on_slide_interval_changed(self, value: float) -> None:
+        self.slideshow.on_interval_changed(value)
 
     def _toggle_slideshow(self) -> None:
-        if self._slide_timer.isActive():
-            self._pause_slideshow()
-            return
-
-        target = self._slide_source
-        if target is None or target.page_count <= 1:
-            self._sync_slide_panel()
-            return
-
-        if target.is_last_page:
-            # На последнем слайде «Старт» начинает показ заново.
-            target.first_page()
-
-        self._apply_slide_interval()
-        self._slide_timer.start()
-        self._sync_slide_panel()
+        self.slideshow.toggle()
 
     def _pause_slideshow(self) -> None:
-        if self._slide_timer.isActive():
-            self._slide_timer.stop()
-        self._sync_slide_panel()
+        self.slideshow.pause()
 
     def _stop_slideshow(self) -> None:
-        target = self._slide_source
-        self._pause_slideshow()
-        if target is not None and target.page_count > 0 and not target.is_first_page:
-            if isinstance(target, PptxSource):
-                target.restart()
-            else:
-                target.first_page()
-        self._sync_slide_panel()
-
-    def _on_slide_timer(self) -> None:
-        target = self._slide_source
-        if target is None or target.page_count <= 0:
-            self._pause_slideshow()
-            return
-        target.next_page()
+        self.slideshow.stop()
 
     def _slide_prev(self) -> None:
-        target = self._slide_source
-        if target is None or target.page_count <= 0:
-            return
-        self._pause_slideshow()
-        target.prev_page()
+        self.slideshow.prev()
 
     def _slide_next(self) -> None:
-        target = self._slide_source
-        if target is None or target.page_count <= 0:
-            return
-        self._pause_slideshow()
-        target.next_page()
+        self.slideshow.next()
 
     def _on_slide_number_changed(self, value: int) -> None:
-        target = self._slide_source
-        if target is None or target.page_count <= 0:
-            return
-        index = int(value) - 1
-        if index == target.page_index:
-            return
-        if isinstance(target, PptxSource):
-            target.goto_slide(value)
-        else:
-            target.go_to_page(index)
+        self.slideshow.on_number_changed(value)
 
-    def _navigate_pdf(self, source: PdfSource, delta: int) -> None:
-        """Ручная навигация из панели выбранного источника."""
-        if source is self._slide_source:
-            self._pause_slideshow()
-        if delta < 0:
-            source.prev_page()
-        else:
-            source.next_page()
+    def _navigate_pdf(self, source, delta: int) -> None:
+        self.slideshow.navigate_pdf(source, delta)
+
+    def _on_slide_timer(self) -> None:
+        self.slideshow.on_timer()
+
+    def _on_pdf_page_changed(self, source, index: int, count: int) -> None:
+        self.slideshow.on_page_changed(source, index, count)
 
     # ==================================================================
     # Вывод на монитор
     # ==================================================================
     def _refresh_screens(self, *_args) -> None:
-        combo = self.screen_combo
-        current = combo.currentData()
-        primary = QGuiApplication.primaryScreen()
-        control_screen = self.screen() or primary
-        self._last_control_screen = control_screen
-
-        combo.blockSignals(True)
-        combo.clear()
-        screens = QGuiApplication.screens()
-        for index, screen in enumerate(screens):
-            if screen is control_screen:
-                continue
-            geo = screen.geometry()
-            label = f"{index + 1}: {screen.name()} · {geo.width()}×{geo.height()}"
-            if screen is primary:
-                label += " · основной"
-            combo.addItem(label, screen)
-
-        if combo.count() == 0:
-            combo.addItem("Нет второго монитора (пульт защищён)", None)
-            combo.setEnabled(False)
-            self.fs_btn.setEnabled(False)
-        else:
-            combo.setEnabled(True)
-            self.fs_btn.setEnabled(True)
-
-        if current is not None:
-            for index in range(combo.count()):
-                if combo.itemData(index) is current:
-                    combo.setCurrentIndex(index)
-                    break
-        combo.blockSignals(False)
-
-        if not self._screens_initialized and combo.count():
-            self._screens_initialized = True
-            # По умолчанию предлагаем не основной экран (проектор/второй монитор).
-            for index in range(combo.count()):
-                screen = combo.itemData(index)
-                if screen is not None and screen is not primary:
-                    combo.setCurrentIndex(index)
-                    break
+        self.screen_ctrl.refresh_screens(*_args)
 
     def _go_fullscreen(self) -> None:
-        screen = self.screen_combo.currentData()
-        if screen is None or screen is (self.screen() or QGuiApplication.primaryScreen()):
-            QMessageBox.information(
-                self,
-                "Нет монитора",
-                "Подключенные мониторы не найдены.",
-            )
-            return
-        self._output_active = True
-        self._sync_live_controls_enabled()
-        self.output_state_label.setText(
-            f"ВЫВОД: {screen.name()} · режим {self.mode_combo.currentText()}"
-        )
-        self._sync_native_output()
+        self.screen_ctrl.go_fullscreen()
 
     def _hide_output(self) -> None:
-        self._output_active = False
-        self._sync_live_controls_enabled()
-        self.black_overlay.hide()
-        self.output_window.hide()
-        self.video_output_window.hide()
-        self.output.release_cached_frames()
-        self.video_output_window._last_image = None
-        if isinstance(self.program_source, VideoSource):
-            self.program_source.set_native_output(None)
-        self.output_state_label.setText("ВЫВОД: скрыт")
-        self._sync_native_output()
+        self.screen_ctrl.hide_output()
 
-    def _on_mode_changed(self, _index: int) -> None:
-        mode = self.mode_combo.currentData() or "fit"
-        self.video_output_window.set_fill_mode(mode)
-        if self.video_output_window.isVisible():
-            screen = self.screen_combo.currentData()
-            name = screen.name() if screen is not None else "—"
-            self.output_state_label.setText(
-                f"ВЫВОД: {name} · режим {self.mode_combo.currentText()}"
-            )
+    def _on_mode_changed(self, index: int) -> None:
+        self.screen_ctrl.on_mode_changed(index)
 
     # ==================================================================
+    #    # ==================================================================
     # Прочее
     # ==================================================================
     def _on_fps_updated(self, current: float, average: float) -> None:
@@ -1702,17 +1460,7 @@ class MainWindow(QMainWindow):
 
     def moveEvent(self, event) -> None:  # noqa: N802 - Qt API
         super().moveEvent(event)
-        if not getattr(self, "_screens_initialized", False):
-            return
-        screen = self.screen()
-        if screen is getattr(self, "_last_control_screen", None):
-            return
-        self._last_control_screen = screen
-        previous_output = self.screen_combo.currentData()
-        self._refresh_screens()
-        if self._output_active and previous_output is screen:
-            self._hide_output()
-            self.statusBar().showMessage("Вывод скрыт: пульт перемещён на экран вывода", 5000)
+        self.screen_ctrl.on_move_event()
 
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt API
         if self.program_source is not None:
@@ -1731,8 +1479,8 @@ class MainWindow(QMainWindow):
             ctypes.windll.kernel32.SetThreadExecutionState(0x80000000)
         except Exception:
             pass
-        self._slide_timer.stop()
-        self._slide_source = None
+        self.slideshow.timer.stop()
+        self.audio_manager.release_players()
         self.output.stop()
         self.black_overlay.hide()
         self.output_window.hide()
