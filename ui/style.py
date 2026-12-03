@@ -37,6 +37,7 @@ def build_stylesheet(
     fade_pause_color: str = "#0d9488",
     cut_color: str = "#2563eb",
     cut_pause_color: str = "#1d4ed8",
+    customization: bool = False,
 ) -> str:
     """Создаёт компактную светлую или тёмную тему с заданными цветами."""
     accent = _normalize_hex_color(accent)
@@ -57,8 +58,14 @@ def build_stylesheet(
     header = "#0f172a" if light else "#f1f5f9"
     hover = "#cbd5e1" if light else "#343c46"
     selected = accent
+    splitter_width = 6 if customization else 2
+    splitter_style = f"QSplitter::handle {{ background-color: {accent if customization else border}; }}\nQSplitter::handle:hover {{ background-color: {accent}; }}" if customization else f"QSplitter::handle {{ background-color: {border}; }}"
     return f"""
 QMainWindow, QDialog, QFileDialog {{ background-color: {bg}; color: {text}; }}
+QSplitter::handle {{ background-color: {border}; }}
+QSplitter::handle:horizontal {{ height: {splitter_width}px; }}
+QSplitter::handle:vertical {{ width: {splitter_width}px; }}
+{splitter_style}
 QWidget {{ color: {text}; font-family: "Segoe UI", "Arial", sans-serif; font-size: 13px; }}
 QGroupBox {{ border: 1px solid {border}; border-radius: 8px; margin-top: 12px; padding: 7px 6px 6px 6px; font-weight: 600; color: {muted}; }}
 QGroupBox::title {{ subcontrol-origin: margin; left: 12px; padding: 0 4px; }}

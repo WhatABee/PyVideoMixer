@@ -3,12 +3,10 @@
 from __future__ import annotations
 
 import ctypes
-from pathlib import Path
 from typing import List, Optional, Tuple
 
-from PySide6.QtCore import QEvent, QSignalBlocker, Qt, QTimer, Signal
-from PySide6.QtGui import QFont, QGuiApplication, QImage, QKeySequence, QScreen, QShortcut
-from PySide6.QtMultimedia import QVideoFrame
+from PySide6.QtCore import QEvent, QSignalBlocker, Qt, Signal, QByteArray
+from PySide6.QtGui import QFont, QGuiApplication, QImage, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QAbstractSpinBox,
@@ -16,9 +14,7 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDialog,
-    QDialogButtonBox,
     QDoubleSpinBox,
-    QFileDialog,
     QFormLayout,
     QGridLayout,
     QGroupBox,
@@ -35,149 +31,34 @@ from PySide6.QtWidgets import (
     QSlider,
     QVBoxLayout,
     QWidget,
+    QSplitter,
 )
 
 from core.output_manager import OutputManager
 from core.audio_overlay import AudioOverlayManager
-from core.script_matcher import match_script
 from sources.base import BaseSource
-from sources.image_source import ImageSource
 from sources.pdf_source import PdfSource
-from sources.folder_source import FolderSource
-from sources.pptx_source import PptxSource
 from sources.screen_source import ScreenSource
 from sources.video_source import VideoSource
-from sources.factory import MediaSourceFactory, FILE_FILTER
 from controllers.slideshow_controller import SlideshowController
 from controllers.media_controller import MediaController
+from controllers.mixer_controller import MixerController
+from controllers.playback_controller import PlaybackController
 from controllers.screen_controller import ScreenController
 from ui.output_window import BlackOverlayWindow, OutputWindow, VideoOutputWindow
 from ui.audio_overlay_widget import AudioOverlayPanel
-from ui.settings_dialog import SettingsDialog
+from ui.dialogs import CaptureDialog, SettingsDialog
 from core.external_player import ExternalPlayer
 from ui.preview_widget import ScreenWidget
 from ui.style import set_active_property
-
-class _MediaListWidget(QListWidget):
-    files_dropped = Signal(list)
-
-    def __init__(self, parent: Optional[QWidget] = None) -> None:
-        super().__init__(parent)
-        self.setAcceptDrops(True)
-
-    def dragEnterEvent(self, event) -> None:  # noqa: N802 - Qt API
-        if event.mimeData().hasUrls() and any(url.isLocalFile() for url in event.mimeData().urls()):
-            event.acceptProposedAction()
-        else:
-            super().dragEnterEvent(event)
-
-    def dropEvent(self, event) -> None:  # noqa: N802 - Qt API
-        paths = [url.toLocalFile() for url in event.mimeData().urls() if url.isLocalFile()]
-        if paths:
-            self.files_dropped.emit(paths)
-            event.acceptProposedAction()
-        else:
-            super().dropEvent(event)
-
-
-SOURCE_PREFIX = {
-    "image": "IMG",
-    "pdf": "PDF",
-    "folder": "ALBUM",
-    "pptx": "PPTX",
-    "video": "VIDEO",
-    "screen": "CAP",
-}
-
-
-def _list_windows() -> List[Tuple[int, str]]:
-    """Список видимых окон Windows для диалога захвата."""
-    windows: List[Tuple[int, str]] = []
-    try:
-        import win32gui  # noqa: PLC0415
-    except Exception:  # noqa: BLE001 - pywin32 может отсутствовать
-        return windows
-
-    def callback(hwnd, _extra) -> bool:
-        if not win32gui.IsWindowVisible(hwnd):
-            return True
-        title = win32gui.GetWindowText(hwnd)
-        if title.strip():
-            windows.append((int(hwnd), title))
-        return True
-
-    try:
-        win32gui.EnumWindows(callback, None)
-    except Exception:  # noqa: BLE001
-        pass
-    windows.sort(key=lambda item: item[1].lower())
-    return windows
-
-
-class CaptureDialog(QDialog):
-    """Выбор монитора или окна Windows и частоты захвата."""
-
-    def __init__(self, parent: Optional[QWidget] = None) -> None:
-        super().__init__(parent)
-        self.setWindowTitle("Захват экрана / окна")
-        self.setMinimumWidth(540)
-
-        form = QFormLayout(self)
-
-        self.monitor_combo = QComboBox()
-        screens = QGuiApplication.screens()
-        for index, screen in enumerate(screens):
-            geo = screen.geometry()
-            self.monitor_combo.addItem(
-                f"{index + 1}: {screen.name()} · {geo.width()}×{geo.height()}",
-                index,
-            )
-        if not screens:
-            self.monitor_combo.addItem("Монитор не найден", 0)
-
-        self.window_combo = QComboBox()
-        self.refresh_windows_btn = QPushButton("Обновить список окон")
-        self.refresh_windows_btn.clicked.connect(self._reload_windows)
-
-        self.fps_spin = QSpinBox()
-        self.fps_spin.setRange(5, 60)
-        self.fps_spin.setValue(30)
-        self.fps_spin.setSuffix(" FPS")
-
-        form.addRow("Монитор:", self.monitor_combo)
-        form.addRow("Окно Windows:", self.window_combo)
-        form.addRow("", self.refresh_windows_btn)
-        form.addRow("Частота захвата:", self.fps_spin)
-
-        buttons = QDialogButtonBox(
-            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
-        )
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        form.addRow(buttons)
-
-        self._reload_windows()
-
-    def _reload_windows(self) -> None:
-        self.window_combo.clear()
-        self.window_combo.addItem("— весь выбранный монитор —", None)
-        for hwnd, title in _list_windows():
-            self.window_combo.addItem(title[:100], hwnd)
-
-    def settings(self) -> Tuple[int, Optional[int], int, str]:
-        monitor = self.monitor_combo.currentData()
-        monitor = int(monitor) if monitor is not None else 0
-        hwnd = self.window_combo.currentData()
-        title = self.window_combo.currentText() if hwnd is not None else ""
-        return monitor, hwnd, self.fps_spin.value(), title
-
+from ui.panels import build_left_panel, build_center_panel, build_right_panel
 
 class MainWindow(QMainWindow):
     """Операторский пульт: медиапул, Preview/Program и Master Controls."""
 
     def __init__(self) -> None:
         super().__init__()
-        self.setWindowTitle("PyVideoMixer v1.8 — пульт оператора")
+        self.setWindowTitle("PyVideoMixer v1.9 — пульт оператора")
         self.resize(1400, 800)
         self.setMinimumSize(1120, 660)
 
@@ -222,6 +103,8 @@ class MainWindow(QMainWindow):
         self._preview_rendering = True
         self._program_rendering = True
         self.media = MediaController(self)
+        self.mixer = MixerController(self)
+        self.playback = PlaybackController(self)
         self.screen_ctrl = ScreenController(self)
         self.slideshow = SlideshowController(self)
 
@@ -240,6 +123,7 @@ class MainWindow(QMainWindow):
         self._refresh_captions()
         self._apply_slide_interval()
         self._sync_slide_panel()
+        self._restore_layout_state()
 
     # ==================================================================
     # Построение интерфейса
@@ -249,346 +133,104 @@ class MainWindow(QMainWindow):
         root = QVBoxLayout(central)
         root.setContentsMargins(12, 8, 12, 8)
         root.setSpacing(8)
-
         header_row = QHBoxLayout()
         header = QLabel("PyVideoMixer · пульт оператора")
         header.setObjectName("headerLabel")
         header_row.addWidget(header)
         header_row.addStretch(1)
+        self.customize_btn = QPushButton("✎ Кастомизация")
+        self.customize_btn.setCheckable(True)
         self.settings_btn = QPushButton("⚙ Настройки")
         self.settings_btn.setToolTip("Настройки вывода видео и предпросмотра")
+        header_row.addWidget(self.customize_btn)
         header_row.addWidget(self.settings_btn)
         root.addLayout(header_row)
-
-        body = QHBoxLayout()
-        body.setSpacing(10)
-        body.addWidget(self._build_left_panel(), 0)
-        body.addWidget(self._build_center_panel(), 1)
-        body.addWidget(self._build_right_panel(), 0)
-        root.addLayout(body, 1)
-
+        self.main_splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.left_panel = build_left_panel(self)
+        self.center_panel = build_center_panel(self)
+        self.right_panel = build_right_panel(self)
+        for panel in (self.left_panel, self.center_panel, self.right_panel):
+            self.main_splitter.addWidget(panel)
+        self.main_splitter.setStretchFactor(1, 1)
+        root.addWidget(self.main_splitter, 1)
         self.setCentralWidget(central)
-        self.statusBar().showMessage(
-            "Готово · Пробел — Резко · Enter — Плавно · F — Заморозить · "
-            "B — Чёрный экран · H — Домашний фон · PageUp/PageDown/←/→ — слайды"
-        )
+        self.statusBar().showMessage("Готово · Пробел — Резко · Enter — Плавно · F — Заморозить · B — Чёрный экран · H — Домашний фон · PageUp/PageDown/←/→ — слайды")
         self.fps_label = QLabel("FPS: 0.0 | Avg: 0.0")
         self.statusBar().addPermanentWidget(self.fps_label)
 
-    def _build_left_panel(self) -> QWidget:
-        panel = QWidget()
-        panel.setFixedWidth(300)
-        layout = QVBoxLayout(panel)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(8)
+    def _apply_customization_mode(self, enabled: bool) -> None:
+        for bar in (self._left_custom_bar, self._center_custom_bar, self._right_custom_bar):
+            bar.setVisible(enabled)
+        for splitter in (self.main_splitter, self.left_splitter, self.screens_splitter, self.center_splitter, self.right_splitter):
+            splitter.setHandleWidth(6 if enabled else 2)
+        for group in getattr(self, "_button_groups", {}).values():
+            group.set_enabled(enabled)
+        self.customize_btn.setChecked(enabled)
+        from ui.style import build_stylesheet
+        app = QApplication.instance()
+        if app is not None:
+            app.setStyleSheet(build_stylesheet(self.settings.get("theme", "dark"), self.settings.get("accent_color", "#2563eb"), self.settings.get("fade_color", "#0f766e"), self.settings.get("fade_pause_color", "#0d9488"), self.settings.get("cut_color", "#2563eb"), self.settings.get("cut_pause_color", "#1d4ed8"), customization=enabled))
+        self.settings["customization_mode"] = enabled
+        self._save_layout_state()
 
-        self.media_box = QGroupBox("МЕДИАПУЛ")
-        media_box = self.media_box
-        media_layout = QVBoxLayout(media_box)
-        self.media_list = _MediaListWidget()
-        self.media_list.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
-        self.media_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.media_list.setWordWrap(True)
-        media_layout.addWidget(self.media_list, 1)
+    def _move_column(self, widget: QWidget, delta: int) -> None:
+        index = self.main_splitter.indexOf(widget)
+        target = index + delta
+        if index < 0 or target < 0 or target >= self.main_splitter.count():
+            return
+        self.main_splitter.insertWidget(target, widget)
+        self._save_layout_state()
 
-        add_grid = QGridLayout()
-        add_grid.setHorizontalSpacing(4)
-        add_grid.setVerticalSpacing(4)
-        add_grid.setColumnStretch(0, 1)
-        add_grid.setColumnStretch(1, 1)
-        self.add_files_btn = QPushButton("Добавить файлы…")
-        self.add_folder_btn = QPushButton("Папка фото…")
-        self.add_capture_btn = QPushButton("Захват экрана…")
-        self.remove_btn = QPushButton("Удалить выбранный")
-        for button in (
-            self.add_files_btn,
-            self.add_folder_btn,
-            self.add_capture_btn,
-            self.remove_btn,
-        ):
-            button.setObjectName("mediaPoolButton")
-            button.setFixedHeight(30)
-        add_grid.addWidget(self.add_files_btn, 0, 0)
-        add_grid.addWidget(self.add_folder_btn, 0, 1)
-        add_grid.addWidget(self.add_capture_btn, 1, 0)
-        add_grid.addWidget(self.remove_btn, 1, 1)
-        media_layout.addLayout(add_grid)
+    def _swap_splitter_widgets(self, splitter: QSplitter) -> None:
+        if splitter.count() != 2:
+            return
+        first, second = splitter.widget(0), splitter.widget(1)
+        sizes = splitter.sizes()
+        splitter.insertWidget(0, second)
+        splitter.insertWidget(1, first)
+        splitter.setSizes(list(reversed(sizes)))
+        self._save_layout_state()
 
-        self.source_box = QGroupBox("ВЫБРАННЫЙ ИСТОЧНИК")
-        self.source_layout = QVBoxLayout(self.source_box)
-        self.source_layout.addWidget(QLabel("Источник не выбран"))
+    def _save_layout_state(self) -> None:
+        if not hasattr(self, "main_splitter"):
+            return
+        self.settings["column_order"] = [self.main_splitter.widget(i).objectName() for i in range(self.main_splitter.count())]
+        self.settings["left_order"] = [self.left_splitter.widget(i).objectName() for i in range(self.left_splitter.count())]
+        self.settings["screens_order"] = [self.screens_splitter.widget(i).objectName() for i in range(self.screens_splitter.count())]
+        self.settings["right_order"] = [self.right_splitter.widget(i).objectName() for i in range(self.right_splitter.count())]
+        self.settings["button_orders"] = {gid: group.current_order() for gid, group in getattr(self, "_button_groups", {}).items()}
+        self.settings["splitter_states"] = {"main": self.main_splitter.saveState().toHex().data().decode("ascii"), "left": self.left_splitter.saveState().toHex().data().decode("ascii"), "screens": self.screens_splitter.saveState().toHex().data().decode("ascii"), "center": self.center_splitter.saveState().toHex().data().decode("ascii"), "right": self.right_splitter.saveState().toHex().data().decode("ascii")}
+        import json
+        SettingsDialog._settings_path().write_text(json.dumps(self.settings, ensure_ascii=False, indent=2), encoding="utf-8")
 
-        layout.addWidget(media_box, 3)
-        layout.addWidget(self.source_box, 0)
-        return panel
+    def _restore_layout_state(self) -> None:
+        for splitter, order in ((self.main_splitter, self.settings.get("column_order")), (self.left_splitter, self.settings.get("left_order")), (self.screens_splitter, self.settings.get("screens_order")), (self.right_splitter, self.settings.get("right_order"))):
+            if isinstance(order, list) and all(isinstance(name, str) for name in order):
+                widgets = {splitter.widget(i).objectName(): splitter.widget(i) for i in range(splitter.count())}
+                if set(order) == set(widgets):
+                    for index, name in enumerate(order):
+                        splitter.insertWidget(index, widgets[name])
+        states = self.settings.get("splitter_states", {})
+        if not states.get("main"):
+            self.main_splitter.setSizes([305, 790, 305])
+        for name, splitter in (("main", self.main_splitter), ("left", self.left_splitter), ("screens", self.screens_splitter), ("center", self.center_splitter), ("right", self.right_splitter)):
+            value = states.get(name)
+            if value:
+                splitter.restoreState(QByteArray.fromHex(value.encode("ascii")))
+        button_orders = self.settings.get("button_orders", {})
+        for gid, group in getattr(self, "_button_groups", {}).items():
+            order = button_orders.get(gid)
+            if isinstance(order, list) and all(isinstance(name, str) for name in order):
+                group.apply_order(order)
+        self._apply_customization_mode(bool(self.settings.get("customization_mode", False)))
 
-    def _build_center_panel(self) -> QWidget:
-        panel = QWidget()
-        layout = QVBoxLayout(panel)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(8)
+    def reset_layout_state(self) -> None:
+        for key in ("column_order", "left_order", "screens_order", "right_order", "splitter_states", "button_orders"):
+            self.settings.pop(key, None)
+        for group in getattr(self, "_button_groups", {}).values():
+            group.apply_order([button.objectName() for button in group.buttons])
+        self._save_layout_state()
 
-        screens_row = QHBoxLayout()
-        screens_row.setSpacing(8)
-
-        preview_box = QGroupBox()
-        preview_layout = QVBoxLayout(preview_box)
-        preview_header = QHBoxLayout()
-        preview_title = QLabel("ПРЕДПРОСМОТР")
-        preview_title.setObjectName("sourceTitleLabel")
-        self._preview_play_btn = QPushButton("⏸ Пауза")
-        self._preview_play_btn.setFont(QFont("Segoe UI Symbol"))
-        self._preview_play_btn.setFixedHeight(23)
-        self._preview_play_btn.setStyleSheet("padding: 0 6px;")
-        self._preview_play_btn.setVisible(False)
-        preview_header.addWidget(preview_title)
-        preview_header.addStretch(1)
-        preview_header.addWidget(self._preview_play_btn)
-        preview_layout.addLayout(preview_header)
-        self.preview_widget = ScreenWidget()
-        self.preview_caption = QLabel("ПРЕДПРОСМОТР · —")
-        self.preview_caption.setObjectName("mutedLabel")
-        preview_layout.addWidget(self.preview_widget, 1)
-        preview_layout.addWidget(self.preview_caption)
-
-        program_box = QGroupBox()
-        program_layout = QVBoxLayout(program_box)
-        program_header = QHBoxLayout()
-        program_title = QLabel("ЭФИР")
-        program_title.setObjectName("sourceTitleLabel")
-        self._program_play_btn = QPushButton("⏸ Пауза")
-        self._program_play_btn.setFont(QFont("Segoe UI Symbol"))
-        self._program_play_btn.setFixedHeight(23)
-        self._program_play_btn.setStyleSheet("padding: 0 6px;")
-        self._program_play_btn.setVisible(False)
-        program_header.addWidget(program_title)
-        program_header.addStretch(1)
-        program_header.addWidget(self._program_play_btn)
-        program_layout.addLayout(program_header)
-        self.program_widget = ScreenWidget()
-        self.program_caption = QLabel("ЭФИР · —")
-        self.program_caption.setObjectName("mutedLabel")
-        program_layout.addWidget(self.program_widget, 1)
-        program_layout.addWidget(self.program_caption)
-
-        screens_row.addWidget(preview_box, 1)
-        screens_row.addWidget(program_box, 1)
-        layout.addLayout(screens_row, 3)
-        self.media_box.installEventFilter(self)
-
-        controls = QHBoxLayout()
-        left_controls = QHBoxLayout()
-        left_controls.addWidget(QLabel("Плавность:"))
-        self.fade_duration = QDoubleSpinBox()
-        self.fade_duration.setRange(0.1, 5.0)
-        self.fade_duration.setSingleStep(0.1)
-        self.fade_duration.setDecimals(1)
-        self.fade_duration.setValue(0.8)
-        self.fade_duration.setSuffix(" с")
-        left_controls.addWidget(self.fade_duration)
-
-        self.fade_btn = QPushButton("ПЛАВНО")
-        self.fade_btn.setObjectName("fadeButton")
-        self.fade_btn.setMinimumSize(115, 52)
-        self.fade_btn.setToolTip("Плавный переход без остановки уходящего видео")
-
-        self.fade_pause_btn = QPushButton("ПЛАВНО\n(пауза)")
-        self.fade_pause_btn.setObjectName("fadePauseButton")
-        self.fade_pause_btn.setMinimumSize(115, 52)
-        self.fade_pause_btn.setToolTip("Плавный переход с паузой уходящего видео")
-        left_controls.addWidget(self.fade_btn)
-        left_controls.addWidget(self.fade_pause_btn)
-
-        self.cut_btn = QPushButton("РЕЗКО")
-        self.cut_btn.setObjectName("cutButton")
-        self.cut_btn.setMinimumSize(130, 52)
-        self.cut_btn.setToolTip("Мгновенно отправить Preview в эфир (Space)")
-
-        self.cut_pause_btn = QPushButton("РЕЗКО\n(пауза)")
-        self.cut_pause_btn.setObjectName("cutPauseButton")
-        self.cut_pause_btn.setMinimumSize(130, 52)
-        self.cut_pause_btn.setToolTip("Резко отправить источник в эфир и поставить его на паузу")
-
-        right_controls = QHBoxLayout()
-        right_controls.addStretch(1)
-        right_controls.addWidget(self.cut_btn)
-        right_controls.addWidget(self.cut_pause_btn)
-        controls.addLayout(left_controls, 1)
-        controls.addLayout(right_controls, 1)
-        layout.addLayout(controls)
-        layout.addWidget(self._build_slide_panel())
-        return panel
-
-    def _build_slide_panel(self) -> QGroupBox:
-        box = QGroupBox("СЛАЙД-ШОУ")
-        layout = QVBoxLayout(box)
-        layout.setSpacing(6)
-
-        self.slide_target_label = QLabel(
-            "Презентация или альбом не выбраны · добавьте PDF, PPTX или папку фото"
-        )
-        self.slide_target_label.setObjectName("mutedLabel")
-        self.slide_target_label.setWordWrap(True)
-        layout.addWidget(self.slide_target_label)
-
-        buttons_row = QHBoxLayout()
-        buttons_row.setSpacing(6)
-
-        self.slide_prev_btn = QPushButton("◀")
-        self.slide_prev_btn.setToolTip("Предыдущий слайд (←)")
-        self.slide_prev_btn.setFixedSize(46, 34)
-
-        self.slide_next_btn = QPushButton("▶")
-        self.slide_next_btn.setToolTip("Следующий слайд (→)")
-        self.slide_next_btn.setFixedSize(46, 34)
-
-        self.slide_play_btn = QPushButton("⏯ Старт")
-        self.slide_play_btn.setObjectName("slidePlayButton")
-        self.slide_play_btn.setMinimumSize(118, 34)
-        self.slide_play_btn.setToolTip(
-            "Запустить / приостановить автоматическую смену слайдов"
-        )
-
-        self.slide_stop_btn = QPushButton("⏹ В начало")
-        self.slide_stop_btn.setObjectName("slideStopButton")
-        self.slide_stop_btn.setMinimumSize(112, 34)
-        self.slide_stop_btn.setToolTip(
-            "Остановить автопрокрутку и вернуться на первый слайд"
-        )
-
-        buttons_row.addWidget(self.slide_prev_btn)
-        buttons_row.addWidget(self.slide_next_btn)
-        buttons_row.addWidget(self.slide_play_btn)
-        buttons_row.addWidget(self.slide_stop_btn)
-        buttons_row.addStretch(1)
-        layout.addLayout(buttons_row)
-
-        counter_row = QHBoxLayout()
-        counter_row.setSpacing(6)
-        counter_row.addWidget(QLabel("Интервал:"))
-        self.slide_interval = QDoubleSpinBox()
-        self.slide_interval.setRange(0.5, 600.0)
-        self.slide_interval.setSingleStep(0.5)
-        self.slide_interval.setDecimals(1)
-        self.slide_interval.setValue(5.0)
-        self.slide_interval.setSuffix(" с")
-        self.slide_interval.setFixedWidth(90)
-        self.slide_interval.setToolTip("Интервал автоматической смены слайдов")
-        counter_row.addWidget(self.slide_interval)
-        counter_row.addSpacing(12)
-
-        counter_row.addWidget(QLabel("Слайд"))
-        self.slide_number = QSpinBox()
-        self.slide_number.setRange(1, 1)
-        self.slide_number.setFixedWidth(72)
-        self.slide_number.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.slide_number.setKeyboardTracking(False)
-        self.slide_number.setToolTip("Введите номер слайда и нажмите Enter")
-        counter_row.addWidget(self.slide_number)
-        self.slide_total_label = QLabel("/ —")
-        self.slide_total_label.setObjectName("mutedLabel")
-        counter_row.addWidget(self.slide_total_label)
-        counter_row.addStretch(1)
-        layout.addLayout(counter_row)
-        return box
-
-    def _build_right_panel(self) -> QWidget:
-        panel = QWidget()
-        panel.setFixedWidth(300)
-        layout = QVBoxLayout(panel)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(8)
-
-        master_box = QGroupBox("УПРАВЛЕНИЕ ЭФИРОМ")
-        master_layout = QVBoxLayout(master_box)
-
-        self.state_label = QLabel("ЭФИР")
-        self.state_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        master_layout.addWidget(self.state_label)
-
-        self.freeze_btn = QPushButton("ЗАМОРОЗИТЬ (F)")
-        self.freeze_btn.setObjectName("freezeButton")
-        self.freeze_btn.setCheckable(True)
-        self.freeze_btn.setMinimumHeight(62)
-        self.freeze_btn.setToolTip("Заморозить последний кадр в Program Output (F)")
-        master_layout.addWidget(self.freeze_btn)
-
-        self.black_btn = QPushButton("ЧЁРНЫЙ ЭКРАН (B)")
-        self.black_btn.setObjectName("blackButton")
-        self.black_btn.setCheckable(True)
-        self.black_btn.setMinimumHeight(62)
-        self.black_btn.setToolTip("Fade to Black — погасить вывод (B)")
-        master_layout.addWidget(self.black_btn)
-
-        self.home_btn = QPushButton("ДОМАШНИЙ ФОН (H)")
-        self.home_btn.setMinimumHeight(62)
-        self.home_btn.setToolTip("Плавно вывести домашний фон (H)")
-        master_layout.addWidget(self.home_btn)
-
-        self.smooth_ftb = QCheckBox("Плавное затемнение")
-        self.ftb_duration = QDoubleSpinBox()
-        self.ftb_duration.setRange(0.1, 5.0)
-        self.ftb_duration.setSingleStep(0.1)
-        self.ftb_duration.setDecimals(1)
-        self.ftb_duration.setValue(0.8)
-        self.ftb_duration.setSuffix(" с")
-        ftb_row = QHBoxLayout()
-        ftb_row.addWidget(self.smooth_ftb)
-        ftb_row.addWidget(self.ftb_duration)
-        master_layout.addLayout(ftb_row)
-
-        layout.addWidget(master_box)
-
-        output_box = QGroupBox("ВЫВОД НА ЭКРАН")
-        output_layout = QVBoxLayout(output_box)
-        form = QFormLayout()
-        self.screen_combo = QComboBox()
-        # Длинное имя монитора не должно распирать панель и обрезать подпись.
-        self.screen_combo.setSizeAdjustPolicy(
-            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
-        )
-        self.screen_combo.setMinimumContentsLength(10)
-        self.screen_combo.setSizePolicy(
-            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed
-        )
-        self.mode_combo = QComboBox()
-        self.mode_combo.addItem("По размеру · поля", "fit")
-        self.mode_combo.addItem("Заполнить · обрезка", "fill")
-        form.addRow("Монитор:", self.screen_combo)
-        form.addRow("Кадр:", self.mode_combo)
-        output_layout.addLayout(form)
-
-        self.fs_btn = QPushButton("На весь экран")
-        self.hide_btn = QPushButton("Скрыть вывод")
-        output_layout.addWidget(self.fs_btn)
-        output_layout.addWidget(self.hide_btn)
-
-        self.output_state_label = QLabel("ВЫВОД: скрыт")
-        self.output_state_label.setWordWrap(True)
-        self.output_state_label.setObjectName("mutedLabel")
-        output_layout.addWidget(self.output_state_label)
-        layout.addWidget(output_box)
-
-        hint = QLabel(
-            "Горячие клавиши:\n"
-            "Пробел — Резко\n"
-            "Enter — Плавно\n"
-            "F — Заморозить\n"
-            "B — Чёрный экран\n"
-            "H — Домашний фон\n"
-            "PageUp / PageDown / ← / → — слайды"
-        )
-        hint.setObjectName("mutedLabel")
-        hint.setWordWrap(True)
-        layout.addWidget(hint)
-        layout.addStretch(1)
-
-        self.freeze_btn.setMinimumWidth(260)
-        return panel
-
-    # ==================================================================
-    # Сигналы
-    # ==================================================================
     def _connect_signals(self) -> None:
         self.output.preview_frame.connect(self.preview_widget.set_image)
         self.output.program_frame.connect(self.program_widget.set_image)
@@ -597,6 +239,7 @@ class MainWindow(QMainWindow):
         self.output.transition_finished.connect(self._on_transition_finished)
         self.output.fps_updated.connect(self._on_fps_updated)
         self.settings_btn.clicked.connect(self._open_settings)
+        self.customize_btn.toggled.connect(self._apply_customization_mode)
 
         self.media_list.currentItemChanged.connect(self._on_media_selected)
         self.media_list.model().rowsMoved.connect(self._on_media_rows_moved)
@@ -732,15 +375,10 @@ class MainWindow(QMainWindow):
             self.preview_widget.set_image(None)
         self.output.set_preview(source)
         self._sync_video_preview_states()
-        self._sync_native_preview()
         self._refresh_captions()
         self._rebuild_source_controls()
         self._refresh_slide_target()
         self._sync_slot_play_buttons()
-
-    def _sync_native_preview(self) -> None:
-        # Превью видео приходит из VideoWorker через обычный QVideoSink.
-        return
 
     def _select_source_by_shortcut(self, number: int) -> None:
         focus = QApplication.focusWidget()
@@ -927,114 +565,38 @@ class MainWindow(QMainWindow):
         self.source_layout.addStretch(1)
 
     def _on_audio_balance_changed(self, source, video_volume: float) -> None:
-        if source is not self._video_controls_source or self._video_volume_slider is None:
-            return
-        vol_pct = round(video_volume * 100)
-        with QSignalBlocker(self._video_volume_slider):
-            self._video_volume_slider.setValue(vol_pct)
-        if self._video_volume_label is not None:
-            self._video_volume_label.setText(f"{vol_pct}%")
+        self.playback.on_audio_balance_changed(source, video_volume)
 
     @staticmethod
     def _format_video_time(position_ms: int) -> str:
-        seconds = max(0, int(position_ms) // 1000)
-        return f"{seconds // 60:02d}:{seconds % 60:02d}"
+        return PlaybackController.format_video_time(position_ms)
 
     def _on_video_position_changed(self, position_ms: int) -> None:
-        source = self._video_controls_source
-        if source is None or self._video_position_slider is None:
-            return
-        with QSignalBlocker(self._video_position_slider):
-            self._video_position_slider.setValue(position_ms)
-        duration = source._duration_ms
-        if self._video_time_label is not None:
-            self._video_time_label.setText(
-                f"{self._format_video_time(position_ms)} / "
-                f"{self._format_video_time(duration)}"
-            )
+        self.playback.on_video_position_changed(position_ms)
 
     def _on_video_duration_changed(self, duration_ms: int) -> None:
-        source = self._video_controls_source
-        if source is None or self._video_position_slider is None:
-            return
-        source._duration_ms = max(0, int(duration_ms))
-        self._video_position_slider.setRange(0, source._duration_ms)
-        self._on_video_position_changed(0)
+        self.playback.on_video_duration_changed(duration_ms)
 
     def _on_video_playback_state_changed(self, playing: bool) -> None:
-        source = self._video_controls_source
-        if self._video_play_btn is not None:
-            self._video_play_btn.setText("⏸ Пауза" if playing else "▶ Старт")
-        self._sync_video_play_btn_enabled()
-        self._sync_slot_play_buttons()
-        self.audio_manager.on_program_changed(self.program_source, self.output.freeze_active, self.output.black_active)
+        self.playback.on_video_playback_state_changed(playing)
 
     def _sync_video_play_btn_enabled(self) -> None:
-        if self._video_play_btn is not None:
-            can_play = bool(
-                self._output_active
-                and self._video_controls_source is not None
-                and self._video_controls_source is self.program_source
-            )
-            self._video_play_btn.setEnabled(can_play)
+        self.playback.sync_video_play_btn_enabled()
 
     def _toggle_slot_rendering(self, role: str) -> None:
-        if role == "preview":
-            self._preview_rendering = not self._preview_rendering
-            enabled = self._preview_rendering
-            widget = self.preview_widget
-            button = self._preview_play_btn
-        else:
-            self._program_rendering = not self._program_rendering
-            enabled = self._program_rendering
-            widget = self.program_widget
-            button = self._program_play_btn
-        widget.set_rendering_enabled(enabled)
-        if button is not None:
-            button.setText("⏸ Пауза" if enabled else "▶ Старт")
-        self._sync_video_preview_states()
+        self.playback.toggle_slot_rendering(role)
 
     def _sync_video_preview_states(self) -> None:
-        for src in self.sources:
-            if isinstance(src, VideoSource):
-                src.set_preview_enabled(
-                    (src is self.preview_source and self._preview_rendering)
-                    or (src is self.program_source and self._program_rendering)
-                )
+        self.playback.sync_video_preview_states()
 
     def _sync_slot_play_buttons(self) -> None:
-        for button, source, rendering in (
-            (self._preview_play_btn, self.preview_source, self._preview_rendering),
-            (self._program_play_btn, self.program_source, self._program_rendering),
-        ):
-            if button is None:
-                continue
-            is_video = isinstance(source, VideoSource)
-            button.setVisible(is_video)
-            if is_video:
-                button.setText("⏸ Пауза" if rendering else "▶ Старт")
+        self.playback.sync_slot_play_buttons()
 
     def _on_video_mute_toggled(self, muted: bool) -> None:
-        source = self._video_controls_source
-        if source is not None:
-            source.set_muted(muted)
-        if self._video_mute_btn is not None:
-            self._video_mute_btn.setText("🔇" if muted else "🔊")
+        self.playback.on_video_mute_toggled(muted)
 
     def _on_video_volume_changed(self, value: int) -> None:
-        if self._video_volume_label is not None:
-            self._video_volume_label.setText(f"{value}%")
-
-    def _on_pdf_page_changed(self, source: PdfSource, index: int, count: int) -> None:
-        self._update_item_text(source)
-        if self._pdf_controls_source is source and self._pdf_page_label is not None:
-            self._pdf_page_label.setText(f"{index + 1} / {count}")
-        if self._slide_source is source:
-            self._sync_slide_panel()
-            if self._slide_timer.isActive() and source.is_last_page:
-                # Автопрокрутка дошла до последнего слайда — дальше не идем.
-                self._pause_slideshow()
-        self._refresh_captions()
+        self.playback.on_video_volume_changed(value)
 
     def _set_home_source(self, source: BaseSource, checked: bool) -> None:
         self.home_source = source if checked else None
@@ -1045,12 +607,7 @@ class MainWindow(QMainWindow):
         self._rebuild_source_controls()
 
     def _go_home(self) -> None:
-        if not self._output_active:
-            return
-        if self.home_source is None or self.home_source is self.program_source:
-            return
-        self.media_list.setCurrentItem(self._find_item(self.home_source))
-        self._fade()
+        self.mixer.go_home()
 
     def _sync_live_controls_enabled(self) -> None:
         enabled = bool(self._output_active)
@@ -1078,246 +635,40 @@ class MainWindow(QMainWindow):
     # Переходы и Master Controls
     # ==================================================================
     def _cut(self, pause_incoming: bool = False) -> None:
-        self._is_cut_transition = True
-        self._pause_incoming_after_transition = bool(pause_incoming)
-        if not self._output_active:
-            return
-        if self.preview_source is None:
-            return
-        previous = self.program_source
-        target = self.preview_source
-        self.program_source = target
-        if isinstance(target, VideoSource):
-            target.set_high_res_transition(True)
-            target.set_muted(target._muted)
-        self.output.cut()
-        self.audio_manager.on_program_changed(self.program_source, self.output.freeze_active, self.output.black_active)
-        self._sync_video_preview_states()
-        self._refresh_captions()
-        self._refresh_slide_target()
-        self._sync_slot_play_buttons()
-        self._sync_video_play_btn_enabled()
+        self.mixer.cut(pause_incoming)
 
     def _fade(self, pause_incoming: bool = False) -> None:
-        self._is_cut_transition = False
-        self._pause_incoming_after_transition = bool(pause_incoming)
-        if not self._output_active:
-            return
-        if self.preview_source is None or self.preview_source is self.program_source:
-            return
-        previous = self.program_source
-        target = self.preview_source
-        if isinstance(previous, VideoSource):
-            previous.set_native_output(None)
-            previous.set_high_res_transition(True)
-        if isinstance(target, VideoSource):
-            target.set_native_output(None)
-            target.set_high_res_transition(True)
-            target.set_muted(target._muted)
-        live_frame = self._grab_live_program_frame()
-        if live_frame is not None and not live_frame.isNull():
-            self.output._last_content = live_frame
-        self.program_source = target
-        self.output.fade(int(self.fade_duration.value() * 1000))
-        self.audio_manager.on_program_changed(self.program_source, self.output.freeze_active, self.output.black_active)
-        self._sync_video_preview_states()
-        self._refresh_captions()
-        self._refresh_slide_target()
-        self._sync_slot_play_buttons()
-        self._sync_video_play_btn_enabled()
+        self.mixer.fade(pause_incoming)
 
     def _on_transition_finished(self, outgoing: object, incoming: object) -> None:
-        if isinstance(outgoing, VideoSource) and outgoing is not incoming:
-            outgoing.set_high_res_transition(False)
-            outgoing.set_native_output(None)
-            outgoing.reset_to_start()
-        if not isinstance(incoming, VideoSource) and not self.output.freeze_active:
-            self.video_output_window._last_image = None
-        if isinstance(incoming, VideoSource) and incoming is self.program_source:
-            incoming.set_high_res_transition(False)
-            incoming.set_muted(incoming._muted)
-            if self.output.freeze_active or self._pause_incoming_after_transition:
-                incoming.pause(by_user=self._pause_incoming_after_transition)
-                self._sync_native_output()
-                if not self.output.freeze_active:
-                    first_frame = incoming.grab_full_frame()
-                    if first_frame is not None and not first_frame.isNull():
-                        self.video_output_window.set_image(first_frame)
-            else:
-                incoming._user_paused = False
-                incoming.play()
-        self._sync_slot_play_buttons()
-        self._sync_video_preview_states()
-        self._sync_native_output()
-
-    def _apply_output_zorder(self, native_video: bool, black_state: bool) -> None:
-        if black_state:
-            self.black_overlay.raise_()
-            if self.video_output_window.isVisible():
-                self.video_output_window.lower()
-        elif native_video:
-            self.output_window.lower()
-            self.video_output_window.raise_()
-        else:
-            self.video_output_window.lower()
-            self.output_window.raise_()
+        self.mixer.on_transition_finished(outgoing, incoming)
 
     def _toggle_freeze(self) -> None:
-        if not self._output_active:
-            return
-        self.freeze_btn.toggle()
+        self.mixer.toggle_freeze()
 
     def _toggle_black(self) -> None:
-        if not self._output_active:
-            return
-        self.black_btn.toggle()
+        self.mixer.toggle_black()
 
     def _on_black_alpha_changed(self, alpha: float) -> None:
-        screen = self.screen_combo.currentData()
-        native_video = bool(
-            self._output_active
-            and self.settings.get("video_output_mode") != "external"
-            and isinstance(self.program_source, VideoSource)
-        )
-        if native_video and alpha > 0.001:
-            self.black_overlay.set_alpha(alpha, screen)
-        else:
-            self.black_overlay.hide()
-            if alpha <= 0.001:
-                black_state = self.output.black_active or self.output._black_anim_active
-                self._apply_output_zorder(
-                    native_video=bool(native_video and not black_state and not self.output.freeze_active and not self.output.fade_active),
-                    black_state=black_state,
-                )
-            elif native_video:
-                self.video_output_window.raise_()
-            else:
-                self.output_window.raise_()
+        self.mixer.on_black_alpha_changed(alpha)
 
     def _grab_live_program_frame(self) -> Optional[QImage]:
-        if self.output.freeze_active and self.output._freeze_frame is not None:
-            return self.output._freeze_frame.copy()
-        source = self.program_source
-        grab_full_frame = getattr(source, "grab_full_frame", None)
-        if callable(grab_full_frame):
-            image = grab_full_frame()
-            if image is not None and not image.isNull():
-                return image
-        return self.output._last_content
+        return self.mixer.grab_live_program_frame()
 
     def _on_freeze_toggled(self, checked: bool) -> None:
-        snapshot = self._grab_live_program_frame() if checked else None
-        self.output.set_freeze(checked, snapshot)
-        self._sync_native_output()
-        self.audio_manager.on_program_changed(self.program_source, checked, self.output.black_active)
+        self.mixer.on_freeze_toggled(checked)
 
     def _on_black_toggled(self, checked: bool) -> None:
-        smooth = self.smooth_ftb.isChecked()
-        snapshot = self._grab_live_program_frame() if smooth else None
-        self.output.set_black(
-            checked,
-            smooth=smooth,
-            duration_ms=round(self.ftb_duration.value() * 1000),
-        )
-        if smooth and snapshot is not None and not snapshot.isNull():
-            self.output._black_snapshot = snapshot
-        self._sync_native_output()
-        self.audio_manager.on_program_changed(self.program_source, self.output.freeze_active, checked)
+        self.mixer.on_black_toggled(checked)
 
     def _on_output_state_changed(self) -> None:
-        self._sync_master_state()
-        visual_state = (
-            self._output_active,
-            self.program_source,
-            self.output.black_active,
-            self.output._black_anim_active,
-            self.output.freeze_active,
-            self.output.fade_active,
-            self.screen_combo.currentData(),
-        )
-        if visual_state != getattr(self, "_last_output_visual_state", None):
-            self._last_output_visual_state = visual_state
-            self._sync_native_output()
+        self.mixer.on_output_state_changed()
 
     def _on_compositor_output_frame(self, image: QImage) -> None:
-        if not self._output_active:
-            return
-        if (
-            isinstance(self.program_source, VideoSource)
-            and not self.output.black_active
-            and not self.output._black_anim_active
-            and not self.output.freeze_active
-            and not self.output.fade_active
-        ):
-            return
-        self.video_output_window.set_image(image)
+        self.mixer.on_compositor_output_frame(image)
 
     def _sync_native_output(self) -> None:
-        fps = int(self.settings.get("preview_fps", 60))
-        self.output.set_idle_fps(fps)
-        if not getattr(self, "_compositor_output_connected", False):
-            self.output.output_frame.connect(self._on_compositor_output_frame)
-            self.video_output_window.hidden_by_user.connect(self._hide_output)
-            self._compositor_output_connected = True
-        source = self.program_source
-        fps = int(self.settings.get("preview_fps", 12))
-        for video_source in self.sources:
-            if isinstance(video_source, VideoSource):
-                video_source.set_preview_fps(fps)
-        external = self.settings.get("video_output_mode") == "external"
-        screen = self.screen_combo.currentData()
-        black_state = self.output.black_active or self.output._black_anim_active
-        if external:
-            if isinstance(source, VideoSource) and self._output_active:
-                source.set_native_output(None)
-                source.pause()
-                self.external_player.play(source.path, screen)
-            else:
-                self.external_player.stop()
-            self.output_window.hide()
-            self.video_output_window.hide()
-            self.black_overlay.hide()
-        else:
-            self.external_player.stop()
-            self.output_window.hide()
-            self.black_overlay.hide()
-            if self._output_active:
-                if screen is not None:
-                    if (not self.video_output_window.isVisible()
-                            or getattr(self, "_video_output_screen", None) != screen):
-                        self.video_output_window.show_on_screen(screen, raise_window=False)
-                        self._video_output_screen = screen
-                elif not self.video_output_window.isVisible():
-                    self.video_output_window.show()
-                if isinstance(source, VideoSource):
-                    if (not self.output.fade_active
-                            and not self.output.freeze_active
-                            and not black_state):
-                        source.set_native_output(self.video_output_window)
-                    else:
-                        source.set_native_output(None)
-                    source.set_high_res_transition(False)
-                    if self.output.freeze_active:
-                        source.pause()
-                    elif (not self.output.fade_active
-                          and not source.is_playing
-                          and not getattr(source, "_user_paused", False)):
-                        source.play()
-                else:
-                    frame = source.get_latest() if source is not None else None
-                    if not self.output.freeze_active and not self.output.fade_active:
-                        self.video_output_window.set_image(frame)
-                if black_state:
-                    self.black_overlay.set_alpha(self.output._black_alpha, screen)
-                    self.black_overlay.raise_()
-                else:
-                    self.black_overlay.hide()
-            else:
-                self.video_output_window.hide()
-                self.black_overlay.hide()
-                if isinstance(source, VideoSource):
-                    source.set_native_output(None)
-        self._sync_native_preview()
+        self.mixer.sync_native_output()
 
     def _open_settings(self) -> None:
         dialog = SettingsDialog(self)
@@ -1342,6 +693,7 @@ class MainWindow(QMainWindow):
                     source.set_preview_fps(fps)
             self.output.set_video_output_mode(self.settings["video_output_mode"])
             self.external_player.executable = self.settings["external_player"]
+            self._apply_customization_mode(bool(self.settings.get("customization_mode", False)))
             self._sync_native_output()
 
     def _sync_master_state(self) -> None:
@@ -1479,6 +831,7 @@ class MainWindow(QMainWindow):
             ctypes.windll.kernel32.SetThreadExecutionState(0x80000000)
         except Exception:
             pass
+        self._save_layout_state()
         self.slideshow.timer.stop()
         self.audio_manager.release_players()
         self.output.stop()

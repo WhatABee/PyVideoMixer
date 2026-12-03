@@ -1,11 +1,11 @@
-# PyVideoMixer v1.8
+# PyVideoMixer v1.9
 
 Лёгкий операторский видеомикшер для Windows для проведения мероприятий, презентаций, концертов и трансляций с выводом на проектор или второй монитор.
 
 ![Windows 10 / 11 x64](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D6?logo=windows&logoColor=white)
 ![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)
 ![PySide6](https://img.shields.io/badge/PySide6-Qt%206-41CD52?logo=qt&logoColor=white)
-![Release v1.8](https://img.shields.io/badge/Release-v1.8-7C3AED)
+![Release v1.9](https://img.shields.io/badge/Release-v1.9-7C3AED)
 
 ## Возможности
 
@@ -20,6 +20,7 @@
 - Многодорожечные аудио-оверлеи для картинок и видео.
 - Умный парсер сценариев `.docx`, `.pdf` и `.txt` с порогом совпадения `> 70%`.
 - Проверка обновлений в разделе `Настройки`.
+- Режим **«Кастомизация»**: изменение размеров модулей пульта, перестановка колонок и блоков, а также перетаскивание кнопок с сохранением раскладки.
 
 ## Скриншоты интерфейса
 
@@ -66,7 +67,7 @@
 ### Вариант 1: готовая portable-сборка
 
 1. Откройте раздел **[Releases](../../releases)**.
-2. Скачайте архив `PyVideoMixer-v1.8-win64.zip`.
+2. Скачайте архив `PyVideoMixer-v1.9-win64.zip`.
 3. Распакуйте архив в удобную папку.
 4. Запустите `PyVideoMixer.exe`.
 
