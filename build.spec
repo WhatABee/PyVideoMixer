@@ -58,6 +58,7 @@ hiddenimports += [
 # Не тащим в бандл тестовые материалы, генераторы и лишние тяжелые пакеты.
 excludes = [
     "test_media",
+    "tests",
     "tools",
     "tkinter",
     "pytest",

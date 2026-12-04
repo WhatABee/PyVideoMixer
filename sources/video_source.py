@@ -212,6 +212,18 @@ class VideoSource(BaseSource):
     def is_playing(self) -> bool:
         return self._is_playing
 
+    @property
+    def muted(self) -> bool:
+        return self._muted
+
+    @property
+    def user_paused(self) -> bool:
+        return self._user_paused
+
+    @user_paused.setter
+    def user_paused(self, value: bool) -> None:
+        self._user_paused = bool(value)
+
     def seek(self, position_ms: int) -> None:
         position_ms = max(0, int(position_ms))
         self._player.setPosition(position_ms)
@@ -224,10 +236,9 @@ class VideoSource(BaseSource):
                 self._initializing_preview = True
                 self._audio.setVolume(0.0)
                 self._player.play()
-        if not enabled and not self._pending_reset_after_fade:
+        if not enabled and not self._is_playing and not self._pending_reset_after_fade:
             self._fade_audio_timer.stop()
-            if self._has_poster_frame:
-                self._player.pause()
+            self._player.pause()
 
     def set_high_res_transition(self, enabled: bool) -> None:
         self._high_res_transition = bool(enabled)

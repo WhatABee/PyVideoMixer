@@ -96,6 +96,7 @@ class OutputManager(QObject):
         self._had_output = False
         self._had_program = False
         self._black_cache: Optional[QImage] = None
+        self._target_size: Optional[QSize] = None
 
     # ------------------------------------------------------------------
     # Свойства
@@ -111,6 +112,28 @@ class OutputManager(QObject):
     @property
     def freeze_active(self) -> bool:
         return self._freeze
+
+    @property
+    def black_anim_active(self) -> bool:
+        return self._black_anim_active
+
+    @property
+    def black_alpha(self) -> float:
+        return self._black_alpha
+
+    @property
+    def last_content(self) -> Optional[QImage]:
+        return self._last_content
+
+    @property
+    def freeze_frame(self) -> Optional[QImage]:
+        return self._freeze_frame
+
+    def set_last_content(self, image: Optional[QImage]) -> None:
+        self._last_content = image
+
+    def set_black_snapshot(self, image: Optional[QImage]) -> None:
+        self._black_snapshot = image
 
     @property
     def black_active(self) -> bool:
@@ -131,6 +154,20 @@ class OutputManager(QObject):
         )
         if self._timer.interval() != target_ms:
             self._timer.setInterval(target_ms)
+
+    def set_output_resolution(self, resolution: str, screen_size: Optional[QSize] = None) -> Optional[QSize]:
+        if isinstance(resolution, str) and "x" in resolution.lower():
+            try:
+                width, height = (int(part) for part in resolution.lower().split("x", 1))
+                size = QSize(width, height)
+                self._target_size = size if size.isValid() else None
+            except (TypeError, ValueError):
+                self._target_size = None
+        else:
+            self._target_size = (
+                screen_size if screen_size is not None and screen_size.isValid() else None
+            )
+        return self._target_size
 
     # ------------------------------------------------------------------
     # Жизненный цикл
@@ -299,14 +336,7 @@ class OutputManager(QObject):
     # Тик композитора
     # ------------------------------------------------------------------
     def _tick(self) -> None:
-        is_idle = (
-            self.native_video_active()
-            and not self._fade_active
-            and not self._freeze
-            and not self._black
-            and not self._black_anim_active
-        )
-        self.set_low_cpu_idle(is_idle)
+        self.set_low_cpu_idle(False)
         self._advance_fps()
         self._advance_black()
 
@@ -485,6 +515,17 @@ class OutputManager(QObject):
         ):
             return
         self._last_emitted_output = image
+        if image is not None and not image.isNull() and self._target_size is not None and self._target_size.isValid() and image.size() != self._target_size:
+            fitted_size = image.size().scaled(
+                self._target_size,
+                Qt.AspectRatioMode.KeepAspectRatio,
+            )
+            if fitted_size != image.size():
+                image = image.scaled(
+                    self._target_size,
+                    Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
         if image is not None:
             self._had_output = True
             self._last_output = image
@@ -515,6 +556,8 @@ class OutputManager(QObject):
     # Вспомогательное
     # ------------------------------------------------------------------
     def _frame_size(self) -> QSize:
+        if self._target_size is not None and self._target_size.isValid():
+            return self._target_size
         for image in (self._last_content, self._last_program, self._last_output):
             if image is not None and not image.isNull():
                 return image.size()

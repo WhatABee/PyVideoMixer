@@ -6,6 +6,18 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QSplitter, QVBoxLayout, QWidget
 
 
+def refresh_shortcuts_hint(w) -> None:
+    labels = {
+        "cut_key": "Резко", "cut_pause_key": "Резко (пауза)", "fade_key": "Плавно",
+        "fade_pause_key": "Плавно (пауза)", "video_play_pause_key": "Видео Старт/Пауза",
+        "video_stop_key": "Видео В начало", "freeze_key": "Заморозить", "black_key": "Чёрный экран",
+        "home_key": "Домашний фон", "next_slide_key": "Слайд вперёд", "prev_slide_key": "Слайд назад",
+    }
+    lines = [f"{label}: {w.settings.get(key)}" for key, label in labels.items() if w.settings.get(key)]
+    if hasattr(w, "shortcuts_hint_label"):
+        w.shortcuts_hint_label.setText("Горячие клавиши:\n" + "\n".join(lines))
+
+
 def _custom_bar(w: QWidget) -> QWidget:
     bar = QWidget()
     row = QHBoxLayout(bar)
@@ -52,6 +64,10 @@ def build_right_panel(w) -> QWidget:
     w.home_btn.setObjectName("homeButton")
     w.home_btn.setMinimumHeight(62)
     master_buttons.addWidget(w.home_btn)
+    from ui.panels.help_badges import attach_help_badge
+    attach_help_badge(w, w.freeze_btn, "ЗАМОРОЗИТЬ (F): зафиксировать текущий кадр в эфире.")
+    attach_help_badge(w, w.black_btn, "ЧЁРНЫЙ ЭКРАН (B): затемнить или скрыть изображение в эфире.")
+    attach_help_badge(w, w.home_btn, "ДОМАШНИЙ ФОН (H): плавно вывести назначенный домашний источник.")
     from ui.panels.draggable_buttons import DraggableButtonGroup
     if not hasattr(w, "_button_groups"):
         w._button_groups = {}
@@ -84,6 +100,7 @@ def build_right_panel(w) -> QWidget:
     form.addRow("Кадр:", w.mode_combo)
     output_layout.addLayout(form)
     w.fs_btn = QPushButton("На весь экран")
+    attach_help_badge(w, w.fs_btn, "На весь экран: включить вывод на выбранный второй монитор.")
     w.hide_btn = QPushButton("Скрыть вывод")
     output_layout.addWidget(w.fs_btn)
     output_layout.addWidget(w.hide_btn)
@@ -91,7 +108,9 @@ def build_right_panel(w) -> QWidget:
     w.output_state_label.setWordWrap(True)
     w.output_state_label.setObjectName("mutedLabel")
     output_layout.addWidget(w.output_state_label)
-    hint = QLabel("Горячие клавиши:\nПробел — Резко\nEnter — Плавно\nF — Заморозить\nB — Чёрный экран\nH — Домашний фон\nPageUp / PageDown / ← / → — слайды")
+    hint = QLabel()
+    w.shortcuts_hint_label = hint
+    refresh_shortcuts_hint(w)
     hint.setObjectName("mutedLabel")
     hint.setWordWrap(True)
     lower = QWidget()

@@ -19,6 +19,7 @@ class ScreenWidget(QWidget):
         self._rendering_enabled = True
         self._frame_interval = 0.0
         self._last_frame_time = 0.0
+        self._rendered_timestamps: list[float] = []
         # Минимум должен помещаться в центральную колонку при окне 1120 px
         # (две панели по 300 px оставляют монитору ~233 px).
         self.setMinimumSize(200, 112)
@@ -40,6 +41,12 @@ class ScreenWidget(QWidget):
         self._frame_interval = 0.0 if fps <= 0 else 1.0 / fps
         self._last_frame_time = 0.0
 
+    @property
+    def current_fps(self) -> float:
+        now = monotonic()
+        self._rendered_timestamps = [timestamp for timestamp in self._rendered_timestamps if now - timestamp <= 1.0]
+        return float(len(self._rendered_timestamps))
+
     def set_frame(self, image: QImage) -> None:
         if not self._rendering_enabled:
             return
@@ -48,6 +55,11 @@ class ScreenWidget(QWidget):
             return
         self._last_frame_time = now
         self._image = None if image.isNull() else image
+        self._rendered_timestamps.append(now)
+        self.update()
+
+    def force_image(self, image: Optional[QImage]) -> None:
+        self._image = None if image is None or image.isNull() else image
         self.update()
 
     def set_image(self, image: Optional[QImage]) -> None:

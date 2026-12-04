@@ -101,6 +101,16 @@ class PlaybackController(QObject):
             if is_video:
                 button.setText("⏸ Пауза" if rendering else "▶ Старт")
 
+    def toggle_active_video_play_pause(self) -> None:
+        source = self.w.program_source if isinstance(self.w.program_source, VideoSource) else self.w._video_controls_source
+        if isinstance(source, VideoSource) and self.w.state.output_active:
+            source.toggle_play_pause()
+
+    def reset_active_video(self) -> None:
+        source = self.w.program_source if isinstance(self.w.program_source, VideoSource) else self.w._video_controls_source
+        if isinstance(source, VideoSource):
+            source.reset_to_start()
+
     def on_video_mute_toggled(self, muted: bool) -> None:
         source = self.w._video_controls_source
         if source is not None:

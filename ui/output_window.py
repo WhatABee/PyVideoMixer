@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Optional
 
-from PySide6.QtCore import QRect, Qt, Signal
+from PySide6.QtCore import QRect, QSize, Qt, Signal
 from PySide6.QtGui import QGuiApplication, QImage, QPainter, QScreen
 from PySide6.QtMultimedia import QVideoFrame
 from PySide6.QtMultimediaWidgets import QVideoWidget
@@ -152,8 +152,14 @@ class VideoOutputWindow(QVideoWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         self.setAspectRatioMode(Qt.AspectRatioMode.KeepAspectRatio)
         self._last_image: Optional[QImage] = None
+        self._last_video_frame: Optional[QVideoFrame] = None
+        self._target_size: Optional[QSize] = None
         self._black_frame: Optional[QImage] = None
         self._mode = "fit"
+
+    def set_target_resolution(self, size: Optional[QSize]) -> None:
+        self._target_size = size if size is not None and size.isValid() else None
+        self._last_image = None
 
     def set_fill_mode(self, mode: str) -> None:
         self._mode = "fill" if mode == "fill" else "fit"
@@ -174,9 +180,11 @@ class VideoOutputWindow(QVideoWidget):
                 )
                 self._black_frame.fill(Qt.GlobalColor.black)
             self._last_image = None
-            sink.setVideoFrame(QVideoFrame(self._black_frame))
+            self._last_video_frame = QVideoFrame(self._black_frame)
+            sink.setVideoFrame(self._last_video_frame)
             return
-        if image is self._last_image:
+        if image is self._last_image and self._last_video_frame is not None:
+            sink.setVideoFrame(self._last_video_frame)
             return
         self._last_image = image
         fmt_img = (
@@ -184,7 +192,8 @@ class VideoOutputWindow(QVideoWidget):
             if image.format() == QImage.Format.Format_ARGB32_Premultiplied
             else image.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
         )
-        sink.setVideoFrame(QVideoFrame(fmt_img))
+        self._last_video_frame = QVideoFrame(fmt_img)
+        sink.setVideoFrame(self._last_video_frame)
 
     def keyPressEvent(self, event) -> None:  # noqa: N802 - Qt API
         if event.key() == Qt.Key.Key_Escape:

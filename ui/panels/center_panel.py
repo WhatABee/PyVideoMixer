@@ -160,6 +160,11 @@ def build_center_panel(w) -> QWidget:
     w.cut_pause_btn = QPushButton("РЕЗКО\n(пауза)")
     w.cut_pause_btn.setObjectName("cutPauseButton")
     w.cut_pause_btn.setMinimumSize(130, 52)
+    from ui.panels.help_badges import attach_help_badge
+    attach_help_badge(w, w.fade_btn, "ПЛАВНО: мягкий переход от текущего изображения к выбранному в Preview.")
+    attach_help_badge(w, w.fade_pause_btn, "ПЛАВНО (пауза): мягкий переход и пауза входящего видео после перехода.")
+    attach_help_badge(w, w.cut_btn, "РЕЗКО: мгновенно вывести выбранный источник из Preview в эфир.")
+    attach_help_badge(w, w.cut_pause_btn, "РЕЗКО (пауза): мгновенно вывести источник и поставить входящее видео на паузу.")
     for button in (w.fade_btn, w.fade_pause_btn, w.cut_btn, w.cut_pause_btn):
         transition_buttons.addWidget(button)
     controls.addLayout(transition_buttons, 1)

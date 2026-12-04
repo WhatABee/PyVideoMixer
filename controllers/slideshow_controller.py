@@ -124,5 +124,15 @@ class SlideshowController(QObject):
             self.sync_panel()
 
     def on_page_changed(self, source, index: int, count: int) -> None:
+        from shiboken6 import isValid
+
+        pdf_label = getattr(self.w, "_pdf_page_label", None)
+        if (
+            source is getattr(self.w, "_pdf_controls_source", None)
+            and pdf_label is not None
+            and isValid(pdf_label)
+        ):
+            pdf_label.setText(f"{index + 1} / {count or '…'}")
         if source is self.source:
             self.sync_panel()
+        self.w._refresh_captions()

@@ -36,6 +36,7 @@ from PySide6.QtWidgets import (
 
 from core.output_manager import OutputManager
 from core.audio_overlay import AudioOverlayManager
+from models.mixer_state import MixerState
 from sources.base import BaseSource
 from sources.pdf_source import PdfSource
 from sources.screen_source import ScreenSource
@@ -52,25 +53,80 @@ from core.external_player import ExternalPlayer
 from ui.preview_widget import ScreenWidget
 from ui.style import set_active_property
 from ui.panels import build_left_panel, build_center_panel, build_right_panel
+from ui.panels.help_badges import set_help_badges_visible
 
 class MainWindow(QMainWindow):
     """Операторский пульт: медиапул, Preview/Program и Master Controls."""
 
+    @property
+    def preview_source(self) -> Optional[BaseSource]:
+        return self.state.preview_source
+
+    @preview_source.setter
+    def preview_source(self, value: Optional[BaseSource]) -> None:
+        self.state.preview_source = value
+
+    @property
+    def program_source(self) -> Optional[BaseSource]:
+        return self.state.program_source
+
+    @program_source.setter
+    def program_source(self, value: Optional[BaseSource]) -> None:
+        self.state.program_source = value
+
+    @property
+    def home_source(self) -> Optional[BaseSource]:
+        return self.state.home_source
+
+    @home_source.setter
+    def home_source(self, value: Optional[BaseSource]) -> None:
+        self.state.home_source = value
+
+    @property
+    def _output_active(self) -> bool:
+        return self.state.output_active
+
+    @_output_active.setter
+    def _output_active(self, value: bool) -> None:
+        self.state.output_active = value
+
+    @property
+    def _pause_incoming_after_transition(self) -> bool:
+        return self.state.pause_incoming_after_transition
+
+    @_pause_incoming_after_transition.setter
+    def _pause_incoming_after_transition(self, value: bool) -> None:
+        self.state.pause_incoming_after_transition = value
+
+    @property
+    def _preview_rendering(self) -> bool:
+        return self.state.preview_rendering
+
+    @_preview_rendering.setter
+    def _preview_rendering(self, value: bool) -> None:
+        self.state.preview_rendering = value
+
+    @property
+    def _program_rendering(self) -> bool:
+        return self.state.program_rendering
+
+    @_program_rendering.setter
+    def _program_rendering(self, value: bool) -> None:
+        self.state.program_rendering = value
+
     def __init__(self) -> None:
         super().__init__()
-        self.setWindowTitle("PyVideoMixer v1.9 — пульт оператора")
+        self.setWindowTitle("PyVideoMixer v2.0 — пульт оператора")
         self.resize(1400, 800)
         self.setMinimumSize(1120, 660)
+        self.state = MixerState(self)
 
         self.output = OutputManager(self, fps=60, transition_ms=800)
         self.audio_manager = AudioOverlayManager(self)
         self.output_window = OutputWindow()
         self.video_output_window = VideoOutputWindow()
         self.black_overlay = BlackOverlayWindow()
-        self._output_active = False
-        self._pause_incoming_after_transition = False
         self.settings = SettingsDialog.load_settings()
-        self._reload_slide_shortcuts()
         from ui.style import build_stylesheet
         app = QApplication.instance()
         if app is not None:
@@ -86,9 +142,6 @@ class MainWindow(QMainWindow):
         self.external_player = ExternalPlayer(self.settings.get("external_player", ""))
 
         self.sources: List[BaseSource] = []
-        self.preview_source: Optional[BaseSource] = None
-        self.program_source: Optional[BaseSource] = None
-        self.home_source: Optional[BaseSource] = None
         self._pdf_controls_source: Optional[PdfSource] = None
         self._pdf_page_label: Optional[QLabel] = None
         self._video_controls_source: Optional[VideoSource] = None
@@ -100,8 +153,6 @@ class MainWindow(QMainWindow):
         self._video_volume_label: Optional[QLabel] = None
         self._preview_play_btn: Optional[QPushButton] = None
         self._program_play_btn: Optional[QPushButton] = None
-        self._preview_rendering = True
-        self._program_rendering = True
         self.media = MediaController(self)
         self.mixer = MixerController(self)
         self.playback = PlaybackController(self)
@@ -110,11 +161,12 @@ class MainWindow(QMainWindow):
 
         self._build_ui()
         self._connect_signals()
+        self._reload_shortcuts()
         self.audio_manager.volume_balance_changed.connect(self._on_audio_balance_changed)
         app = QApplication.instance()
         if app is not None:
             app.installEventFilter(self)
-        self._install_shortcuts()
+        self._rebuild_dynamic_shortcuts()
         self._keep_windows_awake()
         self._refresh_screens()
         self.output.start()
@@ -124,6 +176,7 @@ class MainWindow(QMainWindow):
         self._apply_slide_interval()
         self._sync_slide_panel()
         self._restore_layout_state()
+        set_help_badges_visible(self, bool(self.settings.get("show_help_badges", True)))
 
     # ==================================================================
     # Построение интерфейса
@@ -154,8 +207,7 @@ class MainWindow(QMainWindow):
         self.main_splitter.setStretchFactor(1, 1)
         root.addWidget(self.main_splitter, 1)
         self.setCentralWidget(central)
-        self.statusBar().showMessage("Готово · Пробел — Резко · Enter — Плавно · F — Заморозить · B — Чёрный экран · H — Домашний фон · PageUp/PageDown/←/→ — слайды")
-        self.fps_label = QLabel("FPS: 0.0 | Avg: 0.0")
+        self.fps_label = QLabel("Предпросмотр: 0 FPS | Эфир: 0 FPS | Вывод: 0 FPS")
         self.statusBar().addPermanentWidget(self.fps_label)
 
     def _apply_customization_mode(self, enabled: bool) -> None:
@@ -291,50 +343,37 @@ class MainWindow(QMainWindow):
             app.screenAdded.connect(self._refresh_screens)
             app.screenRemoved.connect(self._refresh_screens)
 
-    def _reload_slide_shortcuts(self) -> None:
-        self._next_slide_seq = QKeySequence(self.settings.get("next_slide_key", "PgDown"))
-        self._prev_slide_seq = QKeySequence(self.settings.get("prev_slide_key", "PgUp"))
+    def _reload_shortcuts(self) -> None:
+        self._rebuild_dynamic_shortcuts()
+        from ui.panels.right_panel import refresh_shortcuts_hint
+        refresh_shortcuts_hint(self)
 
-    def eventFilter(self, watched, event) -> bool:
-        if event.type() == QEvent.Type.KeyPress and not event.isAutoRepeat():
-            focus = QApplication.focusWidget()
-            if focus is not None and (
-                focus.metaObject().className() == "QKeySequenceEdit"
-                or isinstance(focus, (QAbstractSpinBox, QLineEdit))
-            ):
-                return super().eventFilter(watched, event)
-            pressed = QKeySequence(event.keyCombination())
-            if not self._next_slide_seq.isEmpty() and pressed == self._next_slide_seq:
-                self._slide_next()
-                return True
-            if not self._prev_slide_seq.isEmpty() and pressed == self._prev_slide_seq:
-                self._slide_prev()
-                return True
-        return super().eventFilter(watched, event)
-
-    def _install_shortcuts(self) -> None:
+    def _rebuild_dynamic_shortcuts(self) -> None:
+        for shortcut in getattr(self, "_shortcuts", []):
+            shortcut.deleteLater()
         bindings = (
-            ("Space", self._cut),
-            ("Return", self._fade),
-            ("F", self._toggle_freeze),
-            ("B", self._toggle_black),
-            ("H", self._go_home),
-            ("Left", self._slide_prev),
-            ("Right", self._slide_next),
+            ("cut_key", self._cut), ("cut_pause_key", lambda: self._cut(True)),
+            ("fade_key", self._fade), ("fade_pause_key", lambda: self._fade(True)),
+            ("video_play_pause_key", self.playback.toggle_active_video_play_pause),
+            ("video_stop_key", self.playback.reset_active_video),
+            ("freeze_key", self._toggle_freeze), ("black_key", self._toggle_black),
+            ("home_key", self._go_home), ("next_slide_key", self._slide_next),
+            ("prev_slide_key", self._slide_prev), ("_left", self._slide_prev),
+            ("_right", self._slide_next),
         )
         self._shortcuts = []
         for key, handler in bindings:
-            shortcut = QShortcut(QKeySequence(key), self)
+            value = "Left" if key == "_left" else "Right" if key == "_right" else self.settings.get(key, "")
+            if not value:
+                continue
+            shortcut = QShortcut(QKeySequence(value), self)
             shortcut.setContext(Qt.ShortcutContext.ApplicationShortcut)
             shortcut.activated.connect(handler)
             self._shortcuts.append(shortcut)
-
         for index in range(1, 10):
             shortcut = QShortcut(QKeySequence(str(index)), self)
             shortcut.setContext(Qt.ShortcutContext.ApplicationShortcut)
-            shortcut.activated.connect(
-                lambda index=index: self._select_source_by_shortcut(index)
-            )
+            shortcut.activated.connect(lambda index=index: self._select_source_by_shortcut(index))
             self._shortcuts.append(shortcut)
 
     # ==================================================================
@@ -374,6 +413,7 @@ class MainWindow(QMainWindow):
         if source is None:
             self.preview_widget.set_image(None)
         self.output.set_preview(source)
+        self.preview_widget.force_image(source.get_latest() if source is not None else None)
         self._sync_video_preview_states()
         self._refresh_captions()
         self._rebuild_source_controls()
@@ -674,7 +714,7 @@ class MainWindow(QMainWindow):
         dialog = SettingsDialog(self)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self.settings = dialog.settings()
-            self._reload_slide_shortcuts()
+            self._reload_shortcuts()
             from ui.style import build_stylesheet
             app = QApplication.instance()
             if app is not None:
@@ -694,6 +734,7 @@ class MainWindow(QMainWindow):
             self.output.set_video_output_mode(self.settings["video_output_mode"])
             self.external_player.executable = self.settings["external_player"]
             self._apply_customization_mode(bool(self.settings.get("customization_mode", False)))
+            set_help_badges_visible(self, bool(self.settings.get("show_help_badges", True)))
             self._sync_native_output()
 
     def _sync_master_state(self) -> None:
@@ -805,7 +846,11 @@ class MainWindow(QMainWindow):
     # Прочее
     # ==================================================================
     def _on_fps_updated(self, current: float, average: float) -> None:
-        self.fps_label.setText(f"Кадров/с: {current:.1f} | Среднее: {average:.1f}")
+        self.fps_label.setText(
+            f"Предпросмотр: {self.preview_widget.current_fps:.0f} FPS | "
+            f"Эфир: {self.program_widget.current_fps:.0f} FPS | "
+            f"Вывод: {current:.0f} FPS"
+        )
 
     def _on_source_error(self, message: str) -> None:
         self.statusBar().showMessage(message, 10000)

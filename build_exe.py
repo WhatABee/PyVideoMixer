@@ -65,22 +65,18 @@ def _ensure_pyinstaller() -> None:
 
 def _next_version() -> Path:
     VERSIONS_ROOT.mkdir(parents=True, exist_ok=True)
-    version_pattern = re.compile(r"1\.(\d+)")
-    numbers = [
-        int(match.group(1))
+    version_pattern = re.compile(r"(\d+)\.(\d+)")
+    versions = [
+        (int(match.group(1)), int(match.group(2)))
         for child in VERSIONS_ROOT.iterdir()
         if child.is_dir() and (match := version_pattern.fullmatch(child.name))
     ]
+    minor_versions = [minor for major, minor in versions if major == 2]
 
-    if not numbers:
-        previous_build = APP_DIR.exists() and EXE.exists()
-        version = VERSIONS_ROOT / "1.1" if previous_build else VERSIONS_ROOT / "1.0"
-        if previous_build:
-            shutil.move(str(APP_DIR), str(VERSIONS_ROOT / "1.0"))
-            print(f"Сохранена предыдущая сборка: {VERSIONS_ROOT / '1.0'}", flush=True)
-        return version
+    if not minor_versions:
+        return VERSIONS_ROOT / "2.0"
 
-    return VERSIONS_ROOT / f"1.{max(numbers) + 1}"
+    return VERSIONS_ROOT / f"2.{max(minor_versions) + 1}"
 
 
 def _clean() -> None:
@@ -150,7 +146,7 @@ def _verify_layout() -> None:
         if not plugins:
             failed.append("multimedia plugins")
 
-    for forbidden in ("test_media", "tools"):
+    for forbidden in ("test_media", "tests", "tools"):
         if (APP_DIR / "_internal" / forbidden).exists() or (APP_DIR / forbidden).exists():
             failed.append(f"лишняя папка {forbidden}")
 
@@ -181,6 +177,15 @@ def _selftest() -> bool:
 
 
 def _run_smoke_test() -> None:
+    unittest_result = subprocess.run(
+        [sys.executable, "-m", "unittest", "discover", "-s", "tests"],
+        cwd=ROOT,
+        timeout=300,
+        check=False,
+    )
+    if unittest_result.returncode != 0:
+        raise SystemExit("Unit-тесты не пройдены")
+
     result = subprocess.run(
         [sys.executable, str(ROOT / "tools" / "smoke_test.py")],
         cwd=ROOT,

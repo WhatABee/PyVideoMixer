@@ -103,6 +103,7 @@ class PowerPointWorker(QThread):
             )
             ss_win.View.First()
             self._started.set()
+            self.opened.emit(int(pres.Slides.Count))
 
             user32 = ctypes.windll.user32
             user32.PrintWindow.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint]
@@ -199,7 +200,8 @@ class PowerPointWorker(QThread):
 
     def stop(self) -> None:
         self._stopping.set()
-        self.wait(5000)
+        if not self.wait(1500):
+            _retire_thread(self)
 
 
 class PptxSource(PdfSource):
@@ -216,6 +218,7 @@ class PptxSource(PdfSource):
         self._converter: Optional[PptxConvertWorker] = None
         self._converting = False
         self._ppt_worker: Optional[PowerPointWorker] = None
+        self._ppt_opened = False
         self._use_com = False
 
     def start(self) -> None:
@@ -230,11 +233,8 @@ class PptxSource(PdfSource):
         self._ppt_worker = worker
         self._use_com = True
         worker.start()
-        if not worker._started.wait(15) or worker.start_error:
-            self._ppt_worker = None
-            self._use_com = False
-            worker.stop()
-            self._fallback_to_pdf()
+        self.stage = "запуск PowerPoint…"
+        self.changed.emit()
 
     def _fallback_to_pdf(self) -> None:
         self._use_com = False
@@ -308,6 +308,8 @@ class PptxSource(PdfSource):
             super().restart()
 
     def _on_ppt_opened(self, count: int) -> None:
+        self._ppt_opened = True
+        self.stage = ""
         self.page_count = count
         self.page_index = 0
         self.page_changed.emit(0, count)
@@ -321,8 +323,6 @@ class PptxSource(PdfSource):
             self.changed.emit()
 
     def _on_ppt_failed(self, _message: str) -> None:
-        if self._ppt_worker is not None and self._ppt_worker.start_error:
-            return
         if self._use_com and self._ppt_worker is not None:
             self._fallback_to_pdf()
 

@@ -227,6 +227,7 @@ class PdfRenderWorker(QObject):
         self._path = path
         self._dpi = max(72, int(dpi))
         self._doc = None
+        self._page_cache: dict[int, QImage] = {}
 
     @Slot()
     def open_document(self) -> None:
@@ -254,25 +255,34 @@ class PdfRenderWorker(QObject):
             fitz = _import_fitz()
             count = int(self._doc.page_count)
             index = max(0, min(int(index), count - 1))
+            if index in self._page_cache:
+                image = self._page_cache.pop(index)
+                self._page_cache[index] = image
+                self.frame_ready.emit(image)
+                self.page_rendered.emit(index, count)
+                return
             page = self._doc.load_page(index)
-            zoom = self._dpi / 72.0
-            pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False)
+            rect = page.rect
+            max_zoom = min(
+                self._dpi / 72.0,
+                1920.0 / max(1.0, rect.width),
+                1080.0 / max(1.0, rect.height),
+            )
+            pix = page.get_pixmap(
+                matrix=fitz.Matrix(max_zoom, max_zoom),
+                alpha=False,
+            )
             image = QImage(
                 pix.samples,
                 pix.width,
                 pix.height,
                 pix.stride,
                 QImage.Format.Format_RGB888,
-            ).copy()
+            ).copy().convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
             del pix
-            if image.width() > 1920 or image.height() > 1080:
-                image = image.scaled(
-                    1920,
-                    1080,
-                    Qt.AspectRatioMode.KeepAspectRatio,
-                    Qt.TransformationMode.SmoothTransformation,
-                )
-            gc.collect()
+            if len(self._page_cache) >= 16:
+                self._page_cache.pop(next(iter(self._page_cache)))
+            self._page_cache[index] = image
             self.frame_ready.emit(image)
             self.page_rendered.emit(index, count)
         except Exception as exc:  # noqa: BLE001
@@ -315,6 +325,7 @@ class PdfRenderWorker(QObject):
             except Exception:  # noqa: BLE001
                 pass
             self._doc = None
+        self._page_cache.clear()
         self.closed.emit()
 
 

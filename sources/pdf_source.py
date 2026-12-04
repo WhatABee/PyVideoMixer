@@ -14,6 +14,15 @@ from PySide6.QtGui import QImage
 from core.workers import PdfRenderWorker
 from sources.base import BaseSource
 
+_ORPHAN_THREADS: list[QThread] = []
+
+
+def _forget_orphan_thread(thread: QThread) -> None:
+    try:
+        _ORPHAN_THREADS.remove(thread)
+    except ValueError:
+        pass
+
 
 class PdfSource(BaseSource):
     kind = "pdf"
@@ -75,15 +84,38 @@ class PdfSource(BaseSource):
         if thread is None or not thread.isRunning():
             return
         self._shutdown_request.emit()
-        if not thread.wait(5000):
+        if not thread.wait(2000):
+            worker = self._worker
+            if worker is not None:
+                for signal, slot in (
+                    (worker.frame_ready, self._publish),
+                    (worker.preview_frame_ready, self._on_next_preview_ready),
+                    (worker.document_opened, self._on_document_opened),
+                    (worker.page_rendered, self._on_page_rendered),
+                    (worker.failed, self._on_error),
+                ):
+                    try:
+                        signal.disconnect(slot)
+                    except (RuntimeError, TypeError):
+                        pass
+            _ORPHAN_THREADS.append(thread)
+            thread.finished.connect(
+                lambda _=None, t=thread: _forget_orphan_thread(t)
+            )
             thread.quit()
-            thread.wait(2000)
 
     # ------------------------------------------------------------------
     def go_to_page(self, index: int) -> None:
         if self.page_count <= 0:
             return
         index = max(0, min(int(index), self.page_count - 1))
+        old_index = self.page_index
+        if (
+            index == old_index + 1
+            and self._next_preview_frame is not None
+            and not self._next_preview_frame.isNull()
+        ):
+            self._publish(self._next_preview_frame)
         self._requested_page = index
         self.page_index = index
         self.page_changed.emit(index, self.page_count)

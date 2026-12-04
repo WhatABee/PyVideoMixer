@@ -18,6 +18,8 @@ class ExternalPlayer:
         self.executable = executable
         self.screen = max(0, int(screen))
         self.process: Optional[subprocess.Popen] = None
+        self._current_path: Optional[str] = None
+        self._current_monitor: Optional[int] = None
 
     @staticmethod
     def discover() -> str:
@@ -29,6 +31,8 @@ class ExternalPlayer:
 
     def stop(self) -> None:
         process, self.process = self.process, None
+        self._current_path = None
+        self._current_monitor = None
         if process is None:
             return
         try:
@@ -41,19 +45,7 @@ class ExternalPlayer:
                 pass
 
     def play(self, path: str, screen: Optional[object] = None) -> bool:
-        self.stop()
-        if not Path(path).is_file():
-            return False
-        executable = self.executable or self.discover()
-        if not executable:
-            if os.name == "nt":
-                try:
-                    os.startfile(path)
-                    return True
-                except OSError:
-                    pass
-            return False
-
+        resolved_path = str(Path(path).resolve())
         if screen is None:
             monitor = self.screen
         elif isinstance(screen, int):
@@ -71,6 +63,29 @@ class ExternalPlayer:
                 except (AttributeError, StopIteration):
                     monitor = self.screen
             monitor = max(0, int(monitor))
+
+        if (
+            self.process is not None
+            and self.process.poll() is None
+            and self._current_path == resolved_path
+            and self._current_monitor == monitor
+        ):
+            return True
+
+        self.stop()
+        if not Path(path).is_file():
+            return False
+        executable = self.executable or self.discover()
+        if not executable:
+            if os.name == "nt":
+                try:
+                    os.startfile(path)
+                    self._current_path = resolved_path
+                    self._current_monitor = monitor
+                    return True
+                except OSError:
+                    pass
+            return False
 
         name = Path(executable).name.lower()
         if "vlc" in name:
@@ -96,6 +111,8 @@ class ExternalPlayer:
         except OSError:
             self.process = None
             return False
+        self._current_path = resolved_path
+        self._current_monitor = monitor
         return True
 
     def __del__(self) -> None:

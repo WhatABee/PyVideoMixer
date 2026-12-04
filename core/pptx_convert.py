@@ -98,7 +98,15 @@ class PptxConvertWorker(QObject):
                 Untitled=False,
                 WithWindow=False,
             )
-            deck.SaveAs(os.path.abspath(out_pdf), 32)  # ppSaveAsPDF
+            app.DisplayAlerts = 1
+            try:
+                deck.ExportAsFixedFormat(
+                    os.path.abspath(out_pdf),
+                    2,
+                    OptimizeFor=1,
+                )
+            except Exception:
+                deck.SaveAs(os.path.abspath(out_pdf), 32)  # ppSaveAsPDF
             return True
         finally:
             if deck is not None:
