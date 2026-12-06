@@ -99,16 +99,25 @@ class VideoSource(BaseSource):
 
     def grab_full_frame(self) -> Optional[QImage]:
         if (
-            self._first_1080p_frame is not None
+            not self._is_playing
+            and self._player.position() == 0
+            and self._first_1080p_frame is not None
             and not self._first_1080p_frame.isNull()
-            and (
-                not self._is_playing
-                or self._frame is None
-                or self._frame.isNull()
-                or self._frame.width() < self._first_1080p_frame.width()
-            )
         ):
             return self._first_1080p_frame.copy()
+
+        current_vf = self._sink.videoFrame()
+        if current_vf.isValid():
+            image = current_vf.toImage()
+            if not image.isNull():
+                if image.width() > 1920 or image.height() > 1080:
+                    image = image.scaled(
+                        1920,
+                        1080,
+                        Qt.AspectRatioMode.KeepAspectRatio,
+                        Qt.TransformationMode.FastTransformation,
+                    )
+                return image.copy()
         if self._frame is not None and not self._frame.isNull():
             return self._frame.copy()
         return self._first_1080p_frame.copy() if self._first_1080p_frame is not None else None
@@ -211,6 +220,18 @@ class VideoSource(BaseSource):
     @property
     def is_playing(self) -> bool:
         return self._is_playing
+
+    @property
+    def duration_ms(self) -> int:
+        return self._duration_ms
+
+    @duration_ms.setter
+    def duration_ms(self, value: int) -> None:
+        self._duration_ms = max(0, int(value))
+
+    @property
+    def volume(self) -> float:
+        return self._volume
 
     @property
     def muted(self) -> bool:
@@ -354,7 +375,7 @@ class VideoSource(BaseSource):
                 else:
                     scaled = image
             else:
-                scaled = image.scaled(640, 360, Qt.AspectRatioMode.KeepAspectRatio,
+                scaled = image.scaled(480, 270, Qt.AspectRatioMode.KeepAspectRatio,
                                       Qt.TransformationMode.FastTransformation)
                 del image
             self._publish(scaled)

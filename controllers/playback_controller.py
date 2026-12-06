@@ -30,7 +30,7 @@ class PlaybackController(QObject):
             return
         with QSignalBlocker(self.w._video_position_slider):
             self.w._video_position_slider.setValue(position_ms)
-        duration = source._duration_ms
+        duration = source.duration_ms
         if self.w._video_time_label is not None:
             self.w._video_time_label.setText(
                 f"{self.format_video_time(position_ms)} / "
@@ -41,8 +41,8 @@ class PlaybackController(QObject):
         source = self.w._video_controls_source
         if source is None or self.w._video_position_slider is None:
             return
-        source._duration_ms = max(0, int(duration_ms))
-        self.w._video_position_slider.setRange(0, source._duration_ms)
+        source.duration_ms = duration_ms
+        self.w._video_position_slider.setRange(0, source.duration_ms)
         self.on_video_position_changed(0)
 
     def on_video_playback_state_changed(self, playing: bool) -> None:

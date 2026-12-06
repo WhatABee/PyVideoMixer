@@ -19,9 +19,9 @@ from PySide6.QtWidgets import (
 
 from core.audio_overlay import AudioOverlayManager
 from ui.dialogs.keybinds_tab import DEFAULT_KEYBINDS, KeybindsTab
+from version import APP_VERSION
 
 
-APP_VERSION = "2.0"
 GITHUB_RELEASES_URL = urlunsplit(("https", "github.com", "/WhatABee/PyVideoMixer/releases", "", ""))
 GITHUB_RELEASES_API = GITHUB_RELEASES_URL.replace("github.", "api.github.", 1).replace("/WhatABee/", "/repos/WhatABee/", 1) + "?per_page=5"
 _COLOR_PRESETS = ("#2563eb", "#0f766e", "#7c3aed", "#15803d", "#ea580c", "#dc2626", "#db2777")
@@ -78,7 +78,7 @@ def _create_color_picker_row(initial_hex: str) -> tuple[QWidget, QLineEdit]:
 class SettingsDialog(QDialog):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Настройки — PyVideoMixer v2.0")
+        self.setWindowTitle(f"Настройки — PyVideoMixer v{APP_VERSION}")
         self.setMinimumWidth(520)
         self._path = self._settings_path()
         data = self._load()

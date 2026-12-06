@@ -41,6 +41,12 @@ class BaseSource(QObject):
     def stop(self) -> None:
         self._active = False
 
+    def dispose(self) -> None:
+        self.stop()
+        with self._lock:
+            self._frame = None
+        self.deleteLater()
+
     @property
     def active(self) -> bool:
         return self._active

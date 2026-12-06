@@ -120,12 +120,11 @@ class MediaController(QObject):
     def dispose_source(self, source: BaseSource) -> None:
         self.w.audio_manager.detach_source(source)
         try:
-            source.stop()
+            source.dispose()
         except Exception as exc:
             self.w.statusBar().showMessage(f"Остановка источника: {exc}", 5000)
         self.w.output.release_cached_frames()
         self.w.video_output_window._last_image = None
-        source.deleteLater()
 
     def on_rows_moved(self, *_args) -> None:
         self.w.sources = [self.w.media_list.item(index).data(Qt.ItemDataRole.UserRole) for index in range(self.w.media_list.count())]

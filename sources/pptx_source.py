@@ -24,15 +24,19 @@ _ORPHAN_THREADS: list[QThread] = []
 def cleanup_temp_dirs() -> None:
     for thread in list(_ORPHAN_THREADS):
         try:
-            if thread.isRunning():
+            if hasattr(thread, "stop"):
+                thread.stop()
+            else:
                 thread.quit()
-                thread.wait(1000)
-            _ORPHAN_THREADS.remove(thread)
+            thread.wait(1000)
+            if not thread.isRunning():
+                _ORPHAN_THREADS.remove(thread)
         except Exception:  # noqa: BLE001
             pass
-    for directory in sorted(_TEMP_DIRS):
-        shutil.rmtree(directory, ignore_errors=True)
-    _TEMP_DIRS.clear()
+    if not _ORPHAN_THREADS:
+        for directory in sorted(_TEMP_DIRS):
+            shutil.rmtree(directory, ignore_errors=True)
+        _TEMP_DIRS.clear()
 
 
 def _retire_thread(thread: QThread) -> None:
@@ -110,6 +114,7 @@ class PowerPointWorker(QThread):
             user32.PrintWindow.restype = ctypes.c_bool
             interval = 1.0 / self.fps
             next_frame = time.perf_counter()
+            last_pos = (-1, -1)
             while not self._stopping.is_set():
                 while True:
                     try:
@@ -130,7 +135,9 @@ class PowerPointWorker(QThread):
 
                     current_slide = int(view.Slide.SlideIndex)
                     slide_count = int(pres.Slides.Count)
-                    self.position_changed.emit(current_slide, slide_count)
+                    if (current_slide, slide_count) != last_pos:
+                        self.position_changed.emit(current_slide, slide_count)
+                        last_pos = (current_slide, slide_count)
                     self._capture_frame(
                         hwnd, win32gui, win32ui, user32, current_slide, slide_count
                     )
@@ -139,7 +146,9 @@ class PowerPointWorker(QThread):
                     view = ss_win.View
                     current_slide = int(view.Slide.SlideIndex)
                     slide_count = int(pres.Slides.Count)
-                    self.position_changed.emit(current_slide, slide_count)
+                    if (current_slide, slide_count) != last_pos:
+                        self.position_changed.emit(current_slide, slide_count)
+                        last_pos = (current_slide, slide_count)
                     self._capture_frame(
                         hwnd, win32gui, win32ui, user32, current_slide, slide_count
                     )
@@ -176,15 +185,16 @@ class PowerPointWorker(QThread):
                     pass
 
     def _capture_frame(self, hwnd, win32gui, win32ui, user32, current_slide, slide_count) -> None:
-        left, top, right, bottom = win32gui.GetWindowRect(hwnd)
-        width, height = right - left, bottom - top
-        dc_handle = win32gui.GetWindowDC(hwnd)
-        window_dc = win32ui.CreateDCFromHandle(dc_handle)
-        memory_dc = window_dc.CreateCompatibleDC()
-        bitmap = win32ui.CreateBitmap()
-        bitmap.CreateCompatibleBitmap(window_dc, width, height)
-        old_bitmap = memory_dc.SelectObject(bitmap)
+        dc_handle = window_dc = memory_dc = bitmap = old_bitmap = None
         try:
+            left, top, right, bottom = win32gui.GetWindowRect(hwnd)
+            width, height = right - left, bottom - top
+            dc_handle = win32gui.GetWindowDC(hwnd)
+            window_dc = win32ui.CreateDCFromHandle(dc_handle)
+            memory_dc = window_dc.CreateCompatibleDC()
+            bitmap = win32ui.CreateBitmap()
+            bitmap.CreateCompatibleBitmap(window_dc, width, height)
+            old_bitmap = memory_dc.SelectObject(bitmap)
             if user32.PrintWindow(hwnd, memory_dc.GetSafeHdc(), 2):
                 info = bitmap.GetInfo()
                 bits = bitmap.GetBitmapBits(True)
@@ -192,15 +202,20 @@ class PowerPointWorker(QThread):
                                info["bmWidthBytes"], QImage.Format.Format_RGB32).copy()
                 self.frame_ready.emit(image)
         finally:
-            memory_dc.SelectObject(old_bitmap)
-            win32gui.DeleteObject(bitmap.GetHandle())
-            memory_dc.DeleteDC()
-            window_dc.DeleteDC()
-            win32gui.ReleaseDC(hwnd, dc_handle)
+            if memory_dc is not None and old_bitmap is not None:
+                memory_dc.SelectObject(old_bitmap)
+            if bitmap is not None:
+                win32gui.DeleteObject(bitmap.GetHandle())
+            if memory_dc is not None:
+                memory_dc.DeleteDC()
+            if window_dc is not None:
+                window_dc.DeleteDC()
+            if dc_handle is not None:
+                win32gui.ReleaseDC(hwnd, dc_handle)
 
     def stop(self) -> None:
         self._stopping.set()
-        if not self.wait(1500):
+        if not self.wait(120) and self.isRunning():
             _retire_thread(self)
 
 
@@ -266,7 +281,6 @@ class PptxSource(PdfSource):
         if worker is not None:
             worker.stop()
         PdfSource.stop(self)
-        self._frame = None
         thread = self._convert_thread
         self._convert_thread = None
         self._converter = None
@@ -274,8 +288,8 @@ class PptxSource(PdfSource):
         finished = True
         if thread is not None and thread.isRunning():
             thread.quit()
-            finished = thread.wait(3000)
-            if not finished:
+            finished = thread.wait(120)
+            if not finished and thread.isRunning():
                 _retire_thread(thread)
                 thread.finished.connect(self._remove_temp_dir)
         if finished:
@@ -368,7 +382,8 @@ class PptxSource(PdfSource):
         self._converter = None
         if thread is not None and thread.isRunning():
             thread.quit()
-            thread.wait(3000)
+            if not thread.wait(120) and thread.isRunning():
+                _retire_thread(thread)
 
     def _remove_temp_dir(self) -> None:
         directory = self._temp_dir

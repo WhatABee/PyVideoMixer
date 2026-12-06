@@ -18,10 +18,19 @@ class MixerState(QObject):
         self._preview_source: Optional[BaseSource] = None
         self._program_source: Optional[BaseSource] = None
         self._home_source: Optional[BaseSource] = None
+        self._sources: list[BaseSource] = []
         self._output_active = False
         self._pause_incoming_after_transition = False
         self._preview_rendering = True
         self._program_rendering = True
+
+    @property
+    def sources(self) -> list[BaseSource]:
+        return self._sources
+
+    @sources.setter
+    def sources(self, value: list[BaseSource]) -> None:
+        self._sources = list(value)
 
     @property
     def preview_source(self) -> Optional[BaseSource]:

@@ -52,11 +52,20 @@ from ui.dialogs import CaptureDialog, SettingsDialog
 from core.external_player import ExternalPlayer
 from ui.preview_widget import ScreenWidget
 from ui.style import set_active_property
+from version import APP_VERSION
 from ui.panels import build_left_panel, build_center_panel, build_right_panel
 from ui.panels.help_badges import set_help_badges_visible
 
 class MainWindow(QMainWindow):
     """Операторский пульт: медиапул, Preview/Program и Master Controls."""
+
+    @property
+    def sources(self) -> List[BaseSource]:
+        return self.state.sources
+
+    @sources.setter
+    def sources(self, value: List[BaseSource]) -> None:
+        self.state.sources = value
 
     @property
     def preview_source(self) -> Optional[BaseSource]:
@@ -116,7 +125,7 @@ class MainWindow(QMainWindow):
 
     def __init__(self) -> None:
         super().__init__()
-        self.setWindowTitle("PyVideoMixer v2.0 — пульт оператора")
+        self.setWindowTitle(f"PyVideoMixer v{APP_VERSION} — пульт оператора")
         self.resize(1400, 800)
         self.setMinimumSize(1120, 660)
         self.state = MixerState(self)
@@ -141,7 +150,6 @@ class MainWindow(QMainWindow):
         self.output.set_video_output_mode(self.settings.get("video_output_mode", "qvideowidget"))
         self.external_player = ExternalPlayer(self.settings.get("external_player", ""))
 
-        self.sources: List[BaseSource] = []
         self._pdf_controls_source: Optional[PdfSource] = None
         self._pdf_page_label: Optional[QLabel] = None
         self._video_controls_source: Optional[VideoSource] = None
@@ -542,7 +550,7 @@ class MainWindow(QMainWindow):
 
             video_buttons = QHBoxLayout()
             self._video_play_btn = QPushButton(
-                "⏸ Пауза" if source._is_playing else "⏯ Старт"
+                "⏸ Пауза" if source.is_playing else "⏯ Старт"
             )
             self._video_play_btn.setEnabled(False)
             self._video_play_btn.setFont(QFont("Segoe UI Symbol"))
@@ -557,13 +565,13 @@ class MainWindow(QMainWindow):
 
             seek_row = QHBoxLayout()
             self._video_position_slider = QSlider(Qt.Orientation.Horizontal)
-            self._video_position_slider.setRange(0, source._duration_ms)
+            self._video_position_slider.setRange(0, source.duration_ms)
             self._video_position_slider.sliderMoved.connect(source.seek)
             self._video_time_label = QLabel("00:00 / 00:00")
             self._video_time_label.setMinimumWidth(92)
             self._video_time_label.setAlignment(Qt.AlignmentFlag.AlignRight)
             self._video_time_label.setText(
-                f"00:00 / {self._format_video_time(source._duration_ms)}"
+                f"00:00 / {self._format_video_time(source.duration_ms)}"
             )
             seek_row.addWidget(self._video_position_slider, 1)
             seek_row.addWidget(self._video_time_label)
@@ -574,15 +582,15 @@ class MainWindow(QMainWindow):
             self.source_layout.addLayout(seek_row)
 
             audio_row = QHBoxLayout()
-            self._video_mute_btn = QPushButton("🔇" if source._muted else "🔊")
+            self._video_mute_btn = QPushButton("🔇" if source.muted else "🔊")
             self._video_mute_btn.setFont(QFont("Segoe UI Symbol"))
             self._video_mute_btn.setCheckable(True)
-            self._video_mute_btn.setChecked(source._muted)
+            self._video_mute_btn.setChecked(source.muted)
             self._video_mute_btn.setToolTip("Включить или выключить звук")
             self._video_mute_btn.toggled.connect(self._on_video_mute_toggled)
             self._video_volume_slider = QSlider(Qt.Orientation.Horizontal)
             self._video_volume_slider.setRange(0, 100)
-            vol_pct = round(source._volume * 100)
+            vol_pct = round(source.volume * 100)
             self._video_volume_slider.setValue(vol_pct)
             self._video_volume_slider.valueChanged.connect(
                 lambda value, src=source: src.set_volume(value / 100.0)
@@ -728,6 +736,8 @@ class MainWindow(QMainWindow):
             ))
             fps = int(self.settings.get("preview_fps", 12))
             self.output.set_idle_fps(fps)
+            self.preview_widget.set_fps_limit(fps)
+            self.program_widget.set_fps_limit(fps)
             for source in self.sources:
                 if isinstance(source, VideoSource):
                     source.set_preview_fps(fps)
