@@ -1,11 +1,11 @@
-# PyVideoMixer v2.0
+# PyVideoMixer v2.1
 
 Лёгкий операторский видеомикшер для Windows для проведения мероприятий, презентаций, концертов и трансляций с выводом на проектор или второй монитор.
 
 ![Windows 10 / 11 x64](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D6?logo=windows&logoColor=white)
 ![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)
 ![PySide6](https://img.shields.io/badge/PySide6-Qt%206-41CD52?logo=qt&logoColor=white)
-![Release v2.0](https://img.shields.io/badge/Release-v2.0-7C3AED)
+![Release v2.1](https://img.shields.io/badge/Release-v2.1-7C3AED)
 
 ## Возможности
 
@@ -70,7 +70,7 @@
 ### Вариант 1: готовая portable-сборка
 
 1. Откройте раздел **[Releases](../../releases)**.
-2. Скачайте архив `PyVideoMixer-v2.0-win64.zip`.
+2. Скачайте архив `PyVideoMixer-v2.1-win64.zip`.
 3. Распакуйте архив в удобную папку.
 4. Запустите `PyVideoMixer.exe`.
 
@@ -105,6 +105,7 @@ python build_exe.py
 ## Структура проекта
 
 - [`main.py`](main.py) — запуск приложения.
+- [`version.py`](version.py) — единый номер версии приложения.
 - [`core/`](core/) — основная логика, композитинг и служебные компоненты.
 - [`models/`](models/) — модели состояния приложения.
 - [`sources/`](sources/) — источники медиаданных.

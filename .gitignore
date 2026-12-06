@@ -1,0 +1,15 @@
+# Python
+__pycache__/
+*.py[cod]
+
+# Build artifacts
+build/
+dist/
+
+# Local test and configuration files
+test_media/
+settings.json
+
+# Virtual environments
+.venv/
+venv/

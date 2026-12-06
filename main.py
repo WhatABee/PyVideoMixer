@@ -57,9 +57,17 @@ def run_selftest(report_path: str, video_path: Optional[str]) -> int:
 
         if QApplication.instance() is not None:
             opengl_widget = QOpenGLWidget()
+            opengl_widget.resize(64, 64)
+            opengl_widget.show()
+            _pump(app, 0.1)
+            checks["qopenglwidgets"] = bool(
+                opengl_widget.isValid() and opengl_widget.context() is not None
+            )
             opengl_widget.close()
             del opengl_widget
-        checks["qopenglwidgets"] = True
+        else:
+            checks["qopenglwidgets"] = None
+            details.setdefault("skipped_checks", {})["qopenglwidgets"] = "SKIPPED"
     except Exception as exc:  # noqa: BLE001
         checks["qopenglwidgets"] = False
         details["qopenglwidgets_error"] = repr(exc)
@@ -102,6 +110,7 @@ def run_selftest(report_path: str, video_path: Optional[str]) -> int:
                 details["video_errors"] = errors
         else:
             checks["qmediaplayer"] = None
+            details.setdefault("skipped_checks", {})["qmediaplayer"] = "SKIPPED"
             details["video_skipped"] = "--video не передан"
 
         # PyMuPDF: рендер страницы (проверяет DLL mupdf в бандле).
@@ -171,6 +180,9 @@ def run_selftest(report_path: str, video_path: Optional[str]) -> int:
             except Exception as exc:  # noqa: BLE001
                 checks["pptx_to_pdf"] = False
                 details["pptx_to_pdf_error"] = repr(exc)
+        else:
+            checks["pptx_to_pdf"] = None
+            details.setdefault("skipped_checks", {})["pptx_to_pdf"] = "SKIPPED"
 
         checks["dxcam_module"] = workers._dxcam is not None
         errors = []
@@ -198,7 +210,7 @@ def run_selftest(report_path: str, video_path: Optional[str]) -> int:
         if errors:
             details["capture_errors"] = errors
 
-        report["ok"] = all(value for value in checks.values() if value is not None)
+        report["ok"] = all(value is True for value in checks.values() if value is not None)
     except Exception as exc:  # noqa: BLE001 - отчёт важнее трассировки
         report["error"] = repr(exc)
     finally:
